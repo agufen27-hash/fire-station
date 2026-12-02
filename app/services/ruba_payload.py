@@ -122,7 +122,13 @@ def aplanar_unidades(unidades: List[UnidadServicio], base: Optional[List[Persona
         return persona.id_ruba if persona.id_ruba is not None else (persona.apellido, persona.nombre)
 
     def agregar(persona: Optional[PersonaRuba], tarea: str, encargado: bool = False, **horario) -> None:
-        if persona is None or clave(persona) in vistos:
+        if persona is None:
+            return
+        if clave(persona) in vistos:
+            # Jefe que también es chofer de su dotación: ya figura (como
+            # chofer) pero igual tiene que quedar como Encargado.
+            if encargado:
+                next(b for b in bomberos if clave(b.persona) == clave(persona)).encargado = True
             return
         vistos.add(clave(persona))
         bomberos.append(BomberoServicio(persona, tarea, encargado, **horario))

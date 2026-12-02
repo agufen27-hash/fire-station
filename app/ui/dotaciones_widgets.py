@@ -10,7 +10,9 @@ DOTACIONES MÓVILES -- una tarjeta "Dotación N° n" por unidad al lugar:
 PERSONAL EN BASE -- panel fijo: Operador de Guardia 1 y 2 y el personal en
   Apresto / Reserva. Todos computan como Apresto (tarea '2' en RUBA).
 
-Una persona no puede figurar dos veces en todo el servicio.
+Una persona no puede figurar dos veces en todo el servicio, salvo Jefe de
+Dotación + chofer de la misma unidad (dotaciones reducidas). Quien autorizó
+la salida puede además ir en una dotación.
 
 VALIDACIÓN EN CALIENTE (sin esperar al guardado):
   - Conflicto de personal: al elegir un bombero (chofer, Jefe o embarcado)
@@ -64,6 +66,20 @@ from app.ui.damnificados_widgets import _ajustar_alto, _boton_quitar, _tabla
 from app.ui.participacion_widgets import HorarioServicio, SelectorBombero, texto_bombero, texto_movil
 from app.ui.pin_dialogs import DialogoResetPinMaestra
 from app.ui.widgets import DateField, TimeField
+
+class ComboMoviles(QComboBox):
+    """Combo de unidades que avisa (`abriendo`) justo antes de desplegarse:
+    el panel aprovecha para releer el parque desde la base, así una unidad
+    dada de alta en otra pantalla aparece sin reiniciar ni refrescar."""
+
+    abriendo = Signal()
+
+    def showPopup(self) -> None:  # noqa: N802 - API de Qt
+        self.abriendo.emit()
+        super().showPopup()
+
+
+SUFIJO_SIN_ID_RUBA = " — sin Id RUBA"
 
 COL_BOMBERO, COL_QUITAR = range(2)
 MAX_EMBARCADOS_PCD2 = 10
@@ -280,7 +296,7 @@ class TarjetaUnidad(QFrame):
             grid.setColumnStretch(col, 1)
         grid.addWidget(QLabel(theme.etiqueta_requerida("Móvil"), self), 0, 0, 1, 2)
         grid.addWidget(QLabel(theme.etiqueta_requerida("Chofer"), self), 0, 2, 1, 3)
-        self.combo_movil = QComboBox(self)
+        self.combo_movil = ComboMoviles(self)
         self.set_moviles(moviles)
         self.combo_movil.currentIndexChanged.connect(lambda _i: self.dotacion_cambiada.emit())
         self.selector_chofer = SelectorBombero(self._padron, self)
@@ -411,20 +427,34 @@ class TarjetaUnidad(QFrame):
         return salida, (regreso if salida is not None and regreso is not None and regreso >= salida else None)
 
     def selectores_personal(self) -> List[Tuple[str, SelectorBombero]]:
-        return [("chofer", self.selector_chofer), ("Jefe de Dotación", self.selector_jefe),
+        return [(ROL_CHOFER, self.selector_chofer), (ROL_JEFE, self.selector_jefe),
                 *(("embarcado", f.selector) for f in self._filas)]
-    def set_moviles(self, moviles: Sequence[MovilRuba]) -> None:
+    def set_moviles(self, moviles: Sequence[MovilRuba], sin_id_ruba: Sequence[str] = ()) -> None:
         """(Re)carga las unidades ofrecidas sin perder la elegida, aunque ya
-        no esté en la lista (se agrega al final para no vaciar la dotación)."""
+        no esté en la lista (se agrega al final para no vaciar la dotación).
+        `sin_id_ruba`: unidades activas sin Id de RUBA, listadas al final
+        deshabilitadas (no se pueden despachar) para que se vea el motivo."""
         actual_dato, actual_texto = self.combo_movil.currentData(), self.combo_movil.currentText()
         self.combo_movil.blockSignals(True)
         self.combo_movil.clear()
         self.combo_movil.addItem("— Seleccionar —", None)
         for movil in moviles:
             self.combo_movil.addItem(texto_movil(movil), movil.id_ruba)
+        if actual_dato is not None and self.combo_movil.findData(actual_dato) < 0:
+            self.combo_movil.addItem(actual_texto, actual_dato)
+        if sin_id_ruba:
+            self.combo_movil.insertSeparator(self.combo_movil.count())
+            modelo = self.combo_movil.model()
+            for nombre in sin_id_ruba:
+                self.combo_movil.addItem(f"{nombre}{SUFIJO_SIN_ID_RUBA}", None)
+                indice = self.combo_movil.count() - 1
+                item = modelo.item(indice) if hasattr(modelo, "item") else None
+                if item is not None:
+                    item.setEnabled(False)
+                self.combo_movil.setItemData(
+                    indice, "Cargá su Id RUBA en Personal y Unidades → Editar para poder despacharla.",
+                    Qt.ItemDataRole.ToolTipRole)
         if actual_dato is not None:
-            if self.combo_movil.findData(actual_dato) < 0:
-                self.combo_movil.addItem(actual_texto, actual_dato)
             self.combo_movil.setCurrentIndex(self.combo_movil.findData(actual_dato))
         self.combo_movil.blockSignals(False)
 
@@ -724,6 +754,11 @@ class PanelDotaciones(QWidget):
     ) -> None:
         super().__init__(parent)
         self._moviles = list(moviles)
+        self._sin_id_ruba: List[str] = []
+        # Lo inyecta MainWindow: incluir_id_ruba -> (móviles despachables,
+        # nombres sin Id RUBA), leídos de la base en el momento. Sin él (tests,
+        # uso aislado) el panel ofrece solo la lista recibida.
+        self.proveedor_moviles: Optional[Callable[[tuple], Tuple[List[MovilRuba], List[str]]]] = None
         self._padron = list(padron)
         self._tarjetas: List[TarjetaUnidad] = []
         self._horario = HorarioServicio()
@@ -748,12 +783,31 @@ class PanelDotaciones(QWidget):
         layout.addLayout(fila)
         self._actualizar_resumen()
 
-    def actualizar_moviles(self, moviles: Sequence[MovilRuba]) -> None:
+    def actualizar_moviles(self, moviles: Sequence[MovilRuba], sin_id_ruba: Optional[Sequence[str]] = None) -> None:
         """Tras importar / eliminar / dar de baja unidades: las dotaciones
         nuevas y las abiertas ofrecen el parque actual de la base."""
         self._moviles = list(moviles)
+        if sin_id_ruba is not None:
+            self._sin_id_ruba = list(sin_id_ruba)
         for tarjeta in self._tarjetas:
-            tarjeta.set_moviles(self._moviles)
+            tarjeta.set_moviles(self._moviles, self._sin_id_ruba)
+
+    def moviles(self) -> List[MovilRuba]:
+        return list(self._moviles)
+
+    def refrescar_desde_base(self) -> bool:
+        """Relee el parque desde la base (al desplegar un combo de móvil o al
+        abrir el formulario). Conserva las unidades ya elegidas aunque hoy
+        estén de baja. False si no hay proveedor o la lectura falló."""
+        if self.proveedor_moviles is None:
+            return False
+        en_uso = tuple(i for i in (t.combo_movil.currentData() for t in self._tarjetas) if i is not None)
+        try:
+            moviles, sin_id = self.proveedor_moviles(en_uso)
+        except Exception:  # noqa: BLE001 - se queda con la lista anterior
+            return False
+        self.actualizar_moviles(moviles, sin_id)
+        return True
 
     def actualizar_padron(self, padron: Sequence[Bombero]) -> None:
         self._padron = list(padron)
@@ -762,6 +816,9 @@ class PanelDotaciones(QWidget):
 
     def agregar_unidad(self) -> TarjetaUnidad:
         tarjeta = TarjetaUnidad(len(self._tarjetas) + 1, self._moviles, self._padron, self, self._resolver_personal)
+        if self._sin_id_ruba:
+            tarjeta.set_moviles(self._moviles, self._sin_id_ruba)
+        tarjeta.combo_movil.abriendo.connect(self.refrescar_desde_base)
         tarjeta.conflicto_de = self.conflicto_de
         tarjeta.aplicar_horario(self._horario)
         tarjeta.quitar_solicitado.connect(self.quitar_unidad)
@@ -817,8 +874,14 @@ class PanelDotaciones(QWidget):
         for id_ruba, lugares in ubicaciones.items():
             if len(lugares) < 2:
                 continue
-            for tarjeta, rol, selector in lugares[1:]:  # el primero en cargarse queda como válido
-                origen, rol_origen, _ = lugares[0]
+            for i, (tarjeta, rol, selector) in enumerate(lugares[1:], start=1):
+                # El primero en cargarse queda como válido; Jefe y chofer de la
+                # MISMA dotación pueden ser la misma persona (dotación reducida).
+                previo = next(((t, r) for t, r, _ in lugares[:i]
+                               if not roles_compatibles(r, rol, t is tarjeta)), None)
+                if previo is None:
+                    continue
+                origen, rol_origen = previo
                 nombre = tarjeta._texto_de(id_ruba)
                 if origen is tarjeta:
                     aviso = f"{nombre} ya está en esta dotación como {rol_origen}."
@@ -855,9 +918,9 @@ class PanelDotaciones(QWidget):
         self.revisar_conflictos()
 
     def _actualizar_resumen(self) -> None:
+        # Personas distintas por dotación (Jefe y chofer pueden ser la misma).
         personas = sum(
-            len([f for f in t.filas() if f.selector.text().strip()])
-            + bool(t.selector_chofer.text().strip()) + bool(t.selector_jefe.text().strip())
+            len({s.text().strip().upper() for _rol, s in t.selectores_personal() if s.text().strip()})
             for t in self._tarjetas
         )
         self.label_resumen.setText(
@@ -1055,21 +1118,41 @@ class PanelPersonalBase(QFrame):
             self.agregar_apresto().set_id_ruba(id_ruba)
 
 
+ROL_CHOFER, ROL_JEFE = "chofer", "Jefe de Dotación"
+
+
+def roles_compatibles(rol_a: str, rol_b: str, misma_dotacion: bool) -> bool:
+    """Única doble función admitida: Jefe de Dotación y chofer de la MISMA
+    dotación (muy común en dotaciones reducidas). Cualquier otra repetición
+    de una persona en el servicio sigue siendo un error."""
+    return misma_dotacion and {rol_a, rol_b} == {ROL_CHOFER, ROL_JEFE}
+
+
 def personas_repetidas(unidades: List[Dict[str, Any]], base: Dict[str, Any]) -> List[str]:
-    """Nadie puede figurar dos veces en el servicio (entre dotaciones y base)."""
-    lugares: Dict[int, List[str]] = {}
+    """Nadie puede figurar dos veces en el servicio (entre dotaciones y base),
+    salvo Jefe + chofer de una misma dotación (ver roles_compatibles)."""
+    # id_ruba -> [(rótulo, rol, n° de dotación o None)]
+    lugares: Dict[int, List[Tuple[str, str, Optional[int]]]] = {}
     for u in unidades:
         n = u["numero"]
         if u["chofer_id_ruba"] is not None:
-            lugares.setdefault(u["chofer_id_ruba"], []).append(f"chofer de la Dotación N° {n}")
+            lugares.setdefault(u["chofer_id_ruba"], []).append((f"chofer de la Dotación N° {n}", ROL_CHOFER, n))
         if u["jefe_id_ruba"] is not None:
-            lugares.setdefault(u["jefe_id_ruba"], []).append(f"Jefe de la Dotación N° {n}")
+            lugares.setdefault(u["jefe_id_ruba"], []).append((f"Jefe de la Dotación N° {n}", ROL_JEFE, n))
         for b in u["bomberos"]:
             if b["id_ruba"] is not None:
-                lugares.setdefault(b["id_ruba"], []).append(f"embarcado en la Dotación N° {n}")
+                lugares.setdefault(b["id_ruba"], []).append((f"embarcado en la Dotación N° {n}", "embarcado", n))
     for clave, rotulo in (("operador_1", "Operador 1"), ("operador_2", "Operador 2")):
         if base.get(clave) is not None:
-            lugares.setdefault(base[clave], []).append(rotulo)
+            lugares.setdefault(base[clave], []).append((rotulo, clave, None))
     for id_ruba in base.get("apresto", []):
-        lugares.setdefault(id_ruba, []).append("apresto en base")
-    return [f"Una misma persona figura dos veces ({' y '.join(v)})." for v in lugares.values() if len(v) > 1]
+        lugares.setdefault(id_ruba, []).append(("apresto en base", "apresto", None))
+
+    errores = []
+    for v in lugares.values():
+        if len(v) < 2:
+            continue
+        if len(v) == 2 and roles_compatibles(v[0][1], v[1][1], v[0][2] is not None and v[0][2] == v[1][2]):
+            continue
+        errores.append(f"Una misma persona figura dos veces ({' y '.join(r for r, _, _ in v)}).")
+    return errores

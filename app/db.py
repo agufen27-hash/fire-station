@@ -21,7 +21,7 @@ from contextlib import contextmanager
 import shutil
 from datetime import date, datetime
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -232,6 +232,10 @@ def eliminar_movil(movil_id: int) -> int:
         usos = usos_movil(session, movil_id)
         if usos:
             return usos
+        # Su bitácora de mantenimiento se va con ella (el diálogo ya lo avisó).
+        from app.models import MantenimientoMovil
+
+        session.query(MantenimientoMovil).filter(MantenimientoMovil.movil_id == movil_id).delete()
         session.delete(movil)
         return 0
 
@@ -255,6 +259,18 @@ def moviles_para_despacho(incluir_id_ruba: tuple = ()):
             for m in moviles
         ]
     return sorted(resultado, key=lambda m: (m.numero.endswith("(fuera de servicio)"), m.numero))
+
+
+def moviles_sin_id_ruba() -> List[str]:
+    """Nombres de las unidades ACTIVAS que todavía no tienen Id de RUBA. No
+    se pueden despachar (el parte las guarda y las sube a RUBA por ese Id),
+    pero el combo de la dotación las muestra deshabilitadas con el motivo,
+    así una unidad recién importada no 'desaparece' sin explicación."""
+    with get_session() as session:
+        return sorted(
+            (m.numero_movil or m.nombre_identificador)
+            for m in session.query(Movil).filter(Movil.id_ruba.is_(None), Movil.activo.is_(True))
+        )
 
 
 def importar_vehiculos_excel(ruta: Path):

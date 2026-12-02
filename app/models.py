@@ -244,6 +244,37 @@ class Movil(Base):
         return f"<Movil id={self.id} {self.nombre_identificador!r}>"
 
 
+TIPOS_MANTENIMIENTO = ("Preventivo", "Correctivo", "Service oficial")
+
+
+class MantenimientoMovil(Base):
+    """Una intervención de la bitácora de mantenimiento / reparaciones de un
+    móvil (local, SQLite). Independiente de los checklists de la nube
+    (app/services/mantenimiento_service.py)."""
+
+    __tablename__ = "mantenimientos_movil"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    movil_id: Mapped[int] = mapped_column(ForeignKey("moviles.id"), nullable=False, index=True)
+    fecha: Mapped[date] = mapped_column(Date, nullable=False)
+    # Uso de la unidad al momento del trabajo: km del odómetro y/o horas de
+    # motor / bomba (hay unidades que solo llevan una de las dos).
+    kilometraje: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    horas_uso: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tipo: Mapped[str] = mapped_column(String(30), nullable=False)  # TIPOS_MANTENIMIENTO
+    descripcion: Mapped[str] = mapped_column(Text, nullable=False)
+    taller: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)  # taller / mecánico responsable
+    costo: Mapped[Optional[float]] = mapped_column(Float, nullable=True)       # pesos
+    registrado_por_id: Mapped[Optional[int]] = mapped_column(ForeignKey("personal.id"), nullable=True)
+    creado_en: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
+
+    movil: Mapped["Movil"] = relationship()
+    registrado_por: Mapped[Optional["Personal"]] = relationship()
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<MantenimientoMovil id={self.id} movil_id={self.movil_id} {self.fecha} {self.tipo!r}>"
+
+
 # ---------------------------------------------------------------------------
 # Incidente
 # ---------------------------------------------------------------------------

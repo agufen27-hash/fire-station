@@ -66,7 +66,14 @@ from app.core.catalogos import fecha_padron, obtener_padron, ruta_padron_por_def
 from app.core.horarios import fecha_fin_ajustada
 from app import __version__
 from app.paths import ICONO_APP, LOGO_INSTITUCIONAL, ruta_recurso_existente
-from app.db import DATA_DIR, get_session, moviles_para_despacho, reiniciar_partes, siguiente_numero_parte
+from app.db import (
+    DATA_DIR,
+    get_session,
+    moviles_para_despacho,
+    moviles_sin_id_ruba,
+    reiniciar_partes,
+    siguiente_numero_parte,
+)
 from app.models import (
     MEDIOS_CONTACTO,
     MEDIOS_TELEFONICOS,
@@ -209,6 +216,12 @@ ANIO_UNIDAD_MINIMO = 1950
 
 COLUMNAS_PERSONAL = ["Nombre", "Legajo", "DNI", "Jerarquía", "Estado", "Acciones"]
 COL_PERSONAL_ACCIONES = len(COLUMNAS_PERSONAL) - 1
+
+
+def _moviles_desde_base(incluir_id_ruba: tuple = ()) -> Tuple[list, List[str]]:
+    """Proveedor de PanelDotaciones: móviles despachables (más los ya
+    elegidos aunque estén de baja) y las unidades activas sin Id RUBA."""
+    return moviles_para_despacho(incluir_id_ruba=incluir_id_ruba), moviles_sin_id_ruba()
 
 
 def filtrar_tabla(tabla: QTableWidget, texto: str, col_excluida: int = -1) -> None:
@@ -751,7 +764,11 @@ class MainWindow(QMainWindow):
     def _on_pagina_cambiada(self, indice: int) -> None:
         self._label_seccion_actual.setText(NOMBRES_SECCION.get(indice, ""))
         self._actualizar_chips()
-        if indice == IDX_DASHBOARD:
+        if indice == IDX_FORMULARIO:
+            # Al abrir el parte (nuevo o para editar) los combos de móviles
+            # se releen de la base: las unidades agregadas recién aparecen ya.
+            self._refrescar_moviles_despacho()
+        elif indice == IDX_DASHBOARD:
             self._actualizar_dashboard()
         elif indice == IDX_HISTORIAL:
             self._pagina_historial.refrescar()
@@ -1319,6 +1336,7 @@ class MainWindow(QMainWindow):
         fila_subtitulo.addWidget(self._crear_boton_refrescar(marco))
         layout.addLayout(fila_subtitulo)
         self.panel_dotaciones = PanelDotaciones(self._moviles_ruba, self._padron, marco)
+        self.panel_dotaciones.proveedor_moviles = _moviles_desde_base
         self.panel_dotaciones.llegadas_cambiadas.connect(self._recalcular_fin_servicio)
         layout.addWidget(self.panel_dotaciones)
         return marco
@@ -1738,11 +1756,9 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "panel_dotaciones", None)
         if panel is None:
             return
-        try:
-            self._moviles_ruba = moviles_para_despacho()
-        except Exception:  # noqa: BLE001 - se queda con la lista anterior
-            return
-        panel.actualizar_moviles(self._moviles_ruba)
+        # Lectura directa de la base (no hay caché): incluye lo recién cargado.
+        if panel.refrescar_desde_base():
+            self._moviles_ruba = panel.moviles()
 
     def _mapas_id_ruba(self, session) -> Tuple[Dict[int, int], Dict[int, int]]:
         moviles = {m.id_ruba: m.id for m in session.query(Movil).filter(Movil.id_ruba.isnot(None))}
@@ -2717,6 +2733,8 @@ class MainWindow(QMainWindow):
     def _aplicar_permiso_acciones(self, contenedor: Optional[QWidget]) -> None:
         if contenedor is None:
             return
+        # Celdas con partes de libre acceso (🔧 Bitácora): solo se protege lo admin.
+        contenedor = getattr(contenedor, "acciones_protegidas", contenedor)
         contenedor.setEnabled(self._permisos.editar_padron)
         contenedor.setToolTip("" if self._permisos.editar_padron else "Solo Administrador")
 
@@ -2751,13 +2769,43 @@ class MainWindow(QMainWindow):
         self._filtrar_dotaciones()
 
     def _acciones_movil(self, movil_id: int, activo: bool) -> QWidget:
-        return self._crear_widget_acciones_tabla(
+        acciones = self._crear_widget_acciones_tabla(
             "Editar", lambda _=False, mid=movil_id: self._dialogo_unidad(mid),
             "Dar de baja" if activo else "Reactivar",
             lambda _=False, mid=movil_id: self._alternar_movil(mid),
             lambda _=False, mid=movil_id: self._permitido("editar_padron", "Eliminar unidades")
             and self._panel_unidades.eliminar(mid),
         )
+        # La bitácora queda FUERA del contenedor de acciones (que se
+        # deshabilita sin rol Administrador): consultarla es libre.
+        contenedor = QWidget()
+        fila = QHBoxLayout(contenedor)
+        fila.setContentsMargins(0, 0, 0, 0)
+        fila.setSpacing(4)
+        boton_bitacora = QPushButton("🔧 Bitácora", contenedor)
+        boton_bitacora.setToolTip("Ficha de la unidad e historial de mantenimiento y reparaciones")
+        boton_bitacora.clicked.connect(lambda _=False, mid=movil_id: self._abrir_bitacora_movil(mid))
+        fila.addWidget(boton_bitacora)
+        fila.addWidget(acciones)
+        contenedor.acciones_protegidas = acciones  # ver _aplicar_permiso_acciones
+        return contenedor
+
+    def _abrir_bitacora_movil(self, movil_id: int) -> None:
+        """Ficha + bitácora de mantenimiento. Registrar: operador identificado
+        o Administrador; editar / eliminar: solo Administrador."""
+        from app.ui.bitacora_movil_view import DialogoBitacoraMovil
+
+        admin = bool(self._permisos.editar_padron)
+        try:
+            dialogo = DialogoBitacoraMovil(
+                movil_id, puede_registrar=admin or self._operador_id is not None, puede_editar=admin,
+                operador_id=self._operador_id, parent=self,
+            )
+        except ValueError as e:  # la unidad se eliminó mientras tanto
+            QMessageBox.warning(self, "Bitácora de mantenimiento", str(e))
+            self._cargar_pagina_dotaciones()
+            return
+        dialogo.exec()
 
     def _instalacion_inicial(self) -> bool:
         """Base sin ningún Administrador activo (primer arranque)."""

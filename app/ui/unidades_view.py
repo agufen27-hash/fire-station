@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from app.db import dar_de_baja_movil, eliminar_movil, get_session, importar_vehiculos_excel, usos_movil
 from app.models import Movil
+from app.services.bitacora_movil import contar as contar_bitacora
 from app.services.ruba_importer import ESTADO_MOVIL_BAJA
 from app.ui import theme
 
@@ -71,7 +72,7 @@ class PanelUnidades(QGroupBox):
         cabecera.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         cabecera.setSectionResizeMode(COL_TIPO, QHeaderView.ResizeMode.Stretch)
         cabecera.setSectionResizeMode(COL_ACCIONES, QHeaderView.ResizeMode.Fixed)
-        self.tabla.setColumnWidth(COL_ACCIONES, 270)
+        self.tabla.setColumnWidth(COL_ACCIONES, 380)
         theme.estilizar_tabla(self.tabla)
         layout.addWidget(self.tabla)
 
@@ -143,6 +144,7 @@ class PanelUnidades(QGroupBox):
                 return
             nombre, ya_de_baja = movil.nombre_identificador, movil.estado == ESTADO_MOVIL_BAJA and not movil.activo
             usos = usos_movil(session, movil_id)
+        registros_bitacora = contar_bitacora(movil_id)
 
         if usos:
             self._ofrecer_baja(movil_id, nombre, usos, ya_de_baja)
@@ -152,7 +154,10 @@ class PanelUnidades(QGroupBox):
             self, "Eliminar unidad",
             f"¿Eliminar definitivamente la unidad {nombre}?\n\n"
             "No figura en ningún parte. Se borra de la base y no vuelve a aparecer "
-            "(salvo que la importes de nuevo desde el Reporte de vehiculos).",
+            "(salvo que la importes de nuevo desde el Reporte de vehiculos)."
+            + (f"\n\n⚠ También se borran sus {registros_bitacora} registro(s) de la bitácora de "
+               "mantenimiento. Si querés conservarlos, dala de baja en lugar de eliminarla."
+               if registros_bitacora else ""),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         )
         if respuesta != QMessageBox.StandardButton.Yes:
