@@ -33,3 +33,6 @@ venv/
 # --- Sistema ---
 .DS_Store
 Thumbs.db
+
+# Herramientas Node (tools/pglite_migraciones)
+node_modules/

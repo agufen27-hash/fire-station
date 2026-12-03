@@ -9,6 +9,19 @@ Objetos de Supabase (supabase/migrations/*mantenimiento*):
   * vw_mantenimiento_tareas        plantillas
   * rpc_mantenimiento_registrar           cualquier integrante activo
   * rpc_mantenimiento_tarea_guardar / _desactivar   solo ADMIN
+  * mantenimiento_frecuencias      umbrales del semáforo por cadencia (ADMIN)
+  * vw_mantenimiento_preventivos_item / vw_mantenimiento_lecturas_actuales
+  * rpc_mantenimiento_lectura_registrar / rpc_mantenimiento_preventivo_ejecutar  (cualquier integrante)
+  * rpc_mantenimiento_preventivo_guardar / _desactivar                            (solo ADMIN)
+
+SEMÁFORO por días de calendario en el cuartel desde la última revisión
+(umbrales editables; los de fábrica):
+    SEMANAL  🟢 < 5 · 🟡 5 a 7 · 🔴 > 7          MENSUAL  🟢 < 25 · 🟡 25 a 29 · 🔴 >= 30
+`semaforo_por_dias` es la misma regla que fs_estado_por_dias / fs_semaforo.
+
+PREVENTIVOS: cada N km de odómetro / N horas de bomba o motor y/o cada N días
+("lo que ocurra primero"). Una lectura de medidor no puede bajar (salvo
+corrección de un ADMIN con motivo). Todo registro queda firmado e inmutable.
 
 Motor de estado: vive en la base (mantenimiento_get_estado_general /
 mantenimiento_aplicar_estado + pg_cron cada 15 min), así un vencimiento saca
@@ -84,7 +97,56 @@ MOTIVOS = {
     "ALCANCE_INVALIDO": "La tarea va asociada a UNA categoría o a UN ítem puntual.",
     "DATOS_INVALIDOS": "Algún dato de la tarea no es válido.",
     "TAREA_INEXISTENTE": "La tarea ya no existe o fue desactivada. Actualizá la lista.",
+    "FECHA_FUERA_DE_RANGO": "La fecha y hora del registro no es válida (¿el reloj de la PC está bien?).",
+    "ORIGEN_INVALIDO": "Origen del registro inválido.",
+    "MEDIDOR_INVALIDO": "Medidor inválido.",
+    "VALOR_INVALIDO": "El valor del medidor no es válido.",
+    "LECTURA_MENOR_A_LA_ANTERIOR":
+        "La lectura es menor que la anterior. Si la anterior estaba mal, un Administrador la corrige con motivo.",
+    "CORRECCION_SOLO_ADMIN": "Corregir una lectura hacia atrás requiere rol Administrador.",
+    "FALTA_MOTIVO_CORRECCION": "Indicá el motivo de la corrección.",
+    "PREVENTIVO_INEXISTENTE": "El preventivo ya no existe o fue desactivado. Actualizá la lista.",
+    "PREVENTIVO_NO_APLICA": "Ese preventivo no corresponde a este ítem.",
+    "FALTA_VALOR_MEDIDOR": "Indicá la lectura del medidor al momento del service.",
+    "REGISTRO_INEXISTENTE": "El registro no existe.",
+    "TIPO_INVALIDO": "Tipo de registro inválido.",
 }
+
+# -- Semáforo -----------------------------------------------------------------------
+VERDE, AMARILLO, ROJO = "VERDE", "AMARILLO", "ROJO"
+SEMAFOROS = {VERDE: "🟢", AMARILLO: "🟡", ROJO: "🔴"}
+TONO_SEMAFORO = {VERDE: "ok", AMARILLO: "alerta", ROJO: "error"}
+# (amarillo desde, rojo desde) en días; los reales vienen de mantenimiento_frecuencias.
+UMBRALES_FABRICA = {DIARIA: (1, 2), SEMANAL: (5, 8), MENSUAL: (25, 30)}
+
+MEDIDORES = {"ODOMETRO_KM": "Odómetro (km)", "HORAS_BOMBA": "Horas de bomba", "HORAS_MOTOR": "Horas de motor"}
+UNIDAD_MEDIDOR = {"ODOMETRO_KM": "km", "HORAS_BOMBA": "h", "HORAS_MOTOR": "h"}
+
+
+def semaforo_de_estado(estado: str) -> str:
+    """Igual que fs_semaforo: AL_DIA verde; POR_VENCER / PENDIENTE amarillo; resto rojo."""
+    if estado == AL_DIA:
+        return VERDE
+    if estado in (POR_VENCER, PENDIENTE):
+        return AMARILLO
+    return ROJO
+
+
+def estado_por_dias(frecuencia: str, dias: int, nunca_hecha: bool = False,
+                    umbrales: Optional[Mapping[str, tuple]] = None) -> str:
+    """Igual que fs_estado_por_dias."""
+    amarillo, rojo = (umbrales or UMBRALES_FABRICA)[frecuencia]
+    if dias >= rojo:
+        return VENCIDA
+    if nunca_hecha:
+        return PENDIENTE
+    if dias >= amarillo:
+        return POR_VENCER
+    return AL_DIA
+
+
+def semaforo_por_dias(frecuencia: str, dias: int, umbrales: Optional[Mapping[str, tuple]] = None) -> str:
+    return semaforo_de_estado(estado_por_dias(frecuencia, dias, False, umbrales))
 
 
 class MantenimientoError(SupabaseRechazo):
@@ -177,6 +239,8 @@ class TareaItem:
     ultimo_responsable: Optional[str]
     ultima_observacion: Optional[str]
     vence_at: Optional[datetime]
+    dias_transcurridos: Optional[int] = None
+    semaforo: Optional[str] = None
 
 
 def tarea_item_desde_fila(fila: Mapping[str, Any]) -> TareaItem:
@@ -186,6 +250,8 @@ def tarea_item_desde_fila(fila: Mapping[str, Any]) -> TareaItem:
         estado_tarea=fila.get("estado_tarea") or PENDIENTE, ultimo_estado=fila.get("ultimo_estado"),
         ultima_fecha=_fecha(fila.get("ultima_fecha")), ultimo_responsable=fila.get("ultimo_responsable"),
         ultima_observacion=fila.get("ultima_observacion"), vence_at=_fecha(fila.get("vence_at")),
+        dias_transcurridos=fila.get("dias_transcurridos"),
+        semaforo=fila.get("semaforo") or semaforo_de_estado(fila.get("estado_tarea") or PENDIENTE),
     )
 
 
@@ -270,6 +336,136 @@ class ResultadoChecklist:
     cambio_estado: bool
     motivos: List[Dict[str, Any]]
     encolado: bool = False          # sin red: quedó en la cola local, se sincroniza solo
+
+
+@dataclass(frozen=True)
+class Frecuencia:
+    frecuencia: str
+    amarillo_desde_dias: int
+    rojo_desde_dias: int
+
+    def describir(self) -> str:
+        return (f"🟢 menos de {self.amarillo_desde_dias} días · 🟡 {self.amarillo_desde_dias} a "
+                f"{self.rojo_desde_dias - 1} · 🔴 {self.rojo_desde_dias} o más")
+
+
+@dataclass(frozen=True)
+class PreventivoItem:
+    """Un preventivo aplicado a un ítem (vw_mantenimiento_preventivos_item)."""
+    item_id: str
+    preventivo_id: str
+    titulo: str
+    descripcion: Optional[str]
+    medidor: Optional[str]
+    intervalo: Optional[float]
+    aviso_antes: float
+    intervalo_dias: Optional[int]
+    aviso_dias: int
+    critica: bool
+    lectura_actual: Optional[float]
+    ultima_fecha: Optional[datetime]
+    ultimo_valor: Optional[float]
+    ultimo_responsable: Optional[str]
+    proximo_valor: Optional[float]
+    restante: Optional[float]
+    proxima_fecha: Optional[str]
+    dias_restantes: Optional[int]
+    estado: str
+    semaforo: str
+
+    def describir_intervalo(self) -> str:
+        partes = []
+        if self.medidor and self.intervalo:
+            partes.append(f"cada {_num(self.intervalo)} {UNIDAD_MEDIDOR.get(self.medidor, '')}".strip())
+        if self.intervalo_dias:
+            partes.append(f"cada {self.intervalo_dias} días")
+        return " o ".join(partes) + (" (lo que ocurra primero)" if len(partes) > 1 else "")
+
+    def describir_vencimiento(self) -> str:
+        if self.ultima_fecha is None:
+            return "Sin service registrado: cargá el último como punto de partida."
+        partes = []
+        if self.restante is not None:
+            u = UNIDAD_MEDIDOR.get(self.medidor or "", "")
+            partes.append(f"faltan {_num(self.restante)} {u}" if self.restante > 0
+                          else f"excedido {_num(-self.restante)} {u}")
+        elif self.medidor and self.lectura_actual is None:
+            partes.append("sin lectura del medidor")
+        if self.dias_restantes is not None:
+            partes.append(f"faltan {self.dias_restantes} días" if self.dias_restantes > 0
+                          else f"vencido hace {-self.dias_restantes} días")
+        return " · ".join(partes)
+
+
+def _num(valor: Optional[float]) -> str:
+    if valor is None:
+        return "—"
+    texto = f"{valor:,.1f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return texto[:-2] if texto.endswith(",0") else texto
+
+
+def _float(v: Any) -> Optional[float]:
+    return None if v is None else float(v)
+
+
+def preventivo_item_desde_fila(f: Mapping[str, Any]) -> PreventivoItem:
+    return PreventivoItem(
+        item_id=str(f["item_id"]), preventivo_id=str(f["preventivo_id"]), titulo=f.get("titulo") or "",
+        descripcion=f.get("descripcion"), medidor=f.get("medidor"), intervalo=_float(f.get("intervalo")),
+        aviso_antes=float(f.get("aviso_antes") or 0), intervalo_dias=f.get("intervalo_dias"),
+        aviso_dias=int(f.get("aviso_dias") or 0), critica=bool(f.get("critica")),
+        lectura_actual=_float(f.get("lectura_actual")), ultima_fecha=_fecha(f.get("ultima_fecha")),
+        ultimo_valor=_float(f.get("ultimo_valor")), ultimo_responsable=f.get("ultimo_responsable"),
+        proximo_valor=_float(f.get("proximo_valor")), restante=_float(f.get("restante")),
+        proxima_fecha=f.get("proxima_fecha"), dias_restantes=f.get("dias_restantes"),
+        estado=f.get("estado") or PENDIENTE, semaforo=f.get("semaforo") or AMARILLO,
+    )
+
+
+@dataclass(frozen=True)
+class PlantillaPreventivo:
+    id: str
+    titulo: str
+    descripcion: Optional[str]
+    categoria: Optional[str]
+    item_id: Optional[str]
+    medidor: Optional[str]
+    intervalo: Optional[float]
+    aviso_antes: float
+    intervalo_dias: Optional[int]
+    aviso_dias: int
+    critica: bool
+    orden: int
+    activo: bool
+
+
+def plantilla_preventivo_desde_fila(f: Mapping[str, Any]) -> PlantillaPreventivo:
+    return PlantillaPreventivo(
+        id=str(f["id"]), titulo=f.get("titulo") or "", descripcion=f.get("descripcion"),
+        categoria=f.get("categoria"), item_id=f.get("item_id"), medidor=f.get("medidor"),
+        intervalo=_float(f.get("intervalo")), aviso_antes=float(f.get("aviso_antes") or 0),
+        intervalo_dias=f.get("intervalo_dias"), aviso_dias=int(f.get("aviso_dias") or 0),
+        critica=bool(f.get("critica")), orden=int(f.get("orden") or 100), activo=bool(f.get("activo", True)),
+    )
+
+
+@dataclass(frozen=True)
+class LecturaMedidor:
+    item_id: str
+    medidor: str
+    valor: float
+    fecha_hora: Optional[datetime]
+    responsable: Optional[str]
+
+
+@dataclass(frozen=True)
+class ResultadoFirmado:
+    """Respuesta de un registro firmado (lectura / preventivo / recarga ERA)."""
+    id: str
+    huella: Optional[str]
+    ya_aplicado: bool = False
+    encolado: bool = False
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 # =============================================================================
@@ -425,3 +621,101 @@ class MantenimientoCliente(ClienteSupabaseRest):
         exigir_admin(rol, operador_id)
         self._exigir_ok(self._rpc("rpc_mantenimiento_tarea_desactivar",
                                   {"p_operador_id": operador_id, "p_id": tarea_id}))
+
+    # -- Semáforos -------------------------------------------------------------------
+
+    def frecuencias(self) -> List[Frecuencia]:
+        filas = self._pedir("GET", "mantenimiento_frecuencias", params={
+            "select": "frecuencia,amarillo_desde_dias,rojo_desde_dias"}) or []
+        orden = list(FRECUENCIAS)
+        return sorted((Frecuencia(f["frecuencia"], int(f["amarillo_desde_dias"]), int(f["rojo_desde_dias"]))
+                       for f in filas), key=lambda f: orden.index(f.frecuencia) if f.frecuencia in orden else 99)
+
+    def guardar_frecuencia(self, operador_id: Optional[int], rol: Optional[str], frecuencia: str,
+                           amarillo_desde_dias: int, rojo_desde_dias: int) -> Frecuencia:
+        exigir_admin(rol, operador_id)
+        if not 0 <= amarillo_desde_dias < rojo_desde_dias:
+            raise MantenimientoError("El amarillo tiene que empezar antes que el rojo.")
+        r = self._exigir_ok(self._rpc("rpc_mantenimiento_frecuencia_guardar", {
+            "p_operador_id": operador_id, "p_frecuencia": frecuencia,
+            "p_datos": {"amarillo_desde_dias": amarillo_desde_dias, "rojo_desde_dias": rojo_desde_dias}}))
+        f = r["frecuencia"]
+        return Frecuencia(f["frecuencia"], int(f["amarillo_desde_dias"]), int(f["rojo_desde_dias"]))
+
+    # -- Preventivos y medidores ---------------------------------------------------------
+
+    def preventivos_item(self, item_id: Optional[str] = None) -> List[PreventivoItem]:
+        params = {"select": "*", "order": "critica.desc,orden.asc,titulo.asc"}
+        if item_id:
+            params["item_id"] = f"eq.{item_id}"
+        return [preventivo_item_desde_fila(f)
+                for f in self._pedir("GET", "vw_mantenimiento_preventivos_item", params=params) or []]
+
+    def lecturas_actuales(self, item_id: str) -> List[LecturaMedidor]:
+        filas = self._pedir("GET", "vw_mantenimiento_lecturas_actuales", params={
+            "select": "*", "item_id": f"eq.{item_id}"}) or []
+        return [LecturaMedidor(str(f["item_id"]), f["medidor"], float(f["valor"]), _fecha(f.get("fecha_hora")),
+                               f.get("responsable")) for f in filas]
+
+    def plantillas_preventivos(self, incluir_inactivos: bool = False) -> List[PlantillaPreventivo]:
+        params = {"select": "*", "order": "orden.asc,titulo.asc"}
+        if not incluir_inactivos:
+            params["activo"] = "is.true"
+        return [plantilla_preventivo_desde_fila(f)
+                for f in self._pedir("GET", "mantenimiento_preventivos", params=params) or []]
+
+    def registrar_lectura(self, operador_id: Optional[int], item_id: str, medidor: str, valor: float,
+                          correccion: bool = False, motivo_correccion: str = "",
+                          rol: Optional[str] = None) -> ResultadoFirmado:
+        exigir_operador(operador_id)
+        if medidor not in MEDIDORES:
+            raise MantenimientoError(MOTIVOS["MEDIDOR_INVALIDO"])
+        if valor is None or valor < 0:
+            raise MantenimientoError(MOTIVOS["VALOR_INVALIDO"])
+        if correccion:
+            exigir_admin(rol, operador_id)
+            if not motivo_correccion.strip():
+                raise MantenimientoError(MOTIVOS["FALTA_MOTIVO_CORRECCION"])
+        args = {"p_operador_id": operador_id, "p_item_id": item_id, "p_medidor": medidor, "p_valor": valor,
+                "p_fecha_hora": datetime.now(TZ_CUARTEL).isoformat(), "p_cliente_id": str(uuid.uuid4()),
+                "p_correccion": correccion, "p_motivo_correccion": motivo_correccion.strip() or None}
+        # Una corrección no se encola: el ADMIN tiene que ver el resultado en el momento.
+        r = (self._rpc("rpc_mantenimiento_lectura_registrar", args) if correccion
+             else self._rpc_escritura("rpc_mantenimiento_lectura_registrar", args,
+                                      f"lectura {MEDIDORES[medidor].lower()}"))
+        if r is None:
+            return ResultadoFirmado(id="", huella=None, encolado=True)
+        r = self._exigir_ok(r)
+        return ResultadoFirmado(id=str(r["lectura_id"]), huella=r.get("huella"),
+                                ya_aplicado=bool(r.get("ya_aplicado")), extra={"anterior": r.get("anterior")})
+
+    def ejecutar_preventivo(self, operador_id: Optional[int], preventivo_id: str, item_id: str,
+                            valor_medidor: Optional[float], taller: str = "",
+                            observaciones: str = "") -> ResultadoFirmado:
+        exigir_operador(operador_id)
+        r = self._rpc_escritura("rpc_mantenimiento_preventivo_ejecutar", {
+            "p_operador_id": operador_id, "p_preventivo_id": preventivo_id, "p_item_id": item_id,
+            "p_valor_medidor": valor_medidor, "p_taller": taller.strip() or None,
+            "p_observaciones": observaciones.strip() or None,
+            "p_fecha_hora": datetime.now(TZ_CUARTEL).isoformat(), "p_cliente_id": str(uuid.uuid4()),
+        }, "service preventivo")
+        if r is None:
+            return ResultadoFirmado(id="", huella=None, encolado=True)
+        r = self._exigir_ok(r)
+        return ResultadoFirmado(id=str(r["ejecucion_id"]), huella=r.get("huella"),
+                                ya_aplicado=bool(r.get("ya_aplicado")))
+
+    def guardar_preventivo(self, operador_id: Optional[int], rol: Optional[str], datos: Mapping[str, Any],
+                           preventivo_id: Optional[str] = None) -> PlantillaPreventivo:
+        exigir_admin(rol, operador_id)
+        campos = ("titulo", "descripcion", "categoria", "item_id", "medidor", "intervalo", "aviso_antes",
+                  "intervalo_dias", "aviso_dias", "critica", "orden")
+        limpio = {k: (v.strip() if isinstance(v, str) else v) for k, v in datos.items() if k in campos}
+        r = self._exigir_ok(self._rpc("rpc_mantenimiento_preventivo_guardar", {
+            "p_operador_id": operador_id, "p_id": preventivo_id, "p_datos": limpio}))
+        return plantilla_preventivo_desde_fila(r["preventivo"])
+
+    def desactivar_preventivo(self, operador_id: Optional[int], rol: Optional[str], preventivo_id: str) -> None:
+        exigir_admin(rol, operador_id)
+        self._exigir_ok(self._rpc("rpc_mantenimiento_preventivo_desactivar",
+                                  {"p_operador_id": operador_id, "p_id": preventivo_id}))

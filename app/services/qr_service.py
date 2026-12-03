@@ -1,8 +1,10 @@
 """
 Códigos QR de los activos del cuartel (inventario_cuartel.codigo_qr).
 
-  * Contenido del QR: el código tal cual (ej. "FS-9A1B2C3D"), sin URL ni
-    prefijos, para que cualquier lector (pistola USB, celular) lo lea igual.
+  * Contenido del QR: el código tal cual (ej. "A1-07"), o, si está
+    configurada la página móvil (data/config.json -> movil.url_base), la URL
+    ".../movil/?c=A1-07": el celular abre el panel con la cámara común y la
+    pistola de la PC igual extrae el código (`normalizar_codigo`).
   * Generación: `segno` (Python puro) -> QImage / PNG / etiquetas en PDF.
   * Lectura: `normalizar_codigo` limpia lo que tipea una pistola lectora USB
     (que actúa como teclado) o lo que se pega a mano; `decodificar_qimage`
@@ -17,26 +19,58 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-RE_CODIGO = re.compile(r"[A-Z0-9][A-Z0-9-]{2,39}")
+RE_CODIGO = re.compile(r"[A-Z0-9][A-Z0-9.-]{1,39}")  # admite "DAF-C1.1" (planilla de inventario)
 # Pistola configurada en distribución US sobre Windows en español: la tecla
 # "-" llega como "'" o "?" y algunos lectores agregan prefijos/sufijos.
 _TRADUCCION_TECLADO = str.maketrans({"'": "-", "?": "-", "_": "-", "–": "-", "—": "-"})
+# Parámetro de la URL de las etiquetas (.../movil/?c=A1-07). Después de la
+# traducción de teclado el "?" llega como "-".
+_RE_PARAMETRO = re.compile(r"(?:^|[-&/#])(?:C|QR|CODIGO)=([A-Z0-9][A-Z0-9.-]{1,39})")
 
 
 def normalizar_codigo(texto: Optional[str]) -> Optional[str]:
-    """'  fs-9a1b2c3d\\r\\n' -> 'FS-9A1B2C3D'. Acepta también una URL o texto
-    que CONTENGA el código (se toma el último candidato válido). None si no
-    hay ningún código plausible."""
+    """'  fs-9a1b2c3d
+
+' -> 'FS-9A1B2C3D'; 'A1' (vehículo de un móvil) y
+    'A1-07' (ítem correlativo) también. Acepta la URL de la etiqueta
+    ('https://.../movil/?c=A1-07') o un texto que CONTENGA el código (se toma
+    el último candidato con algún dígito). None si no hay un código plausible."""
     if not texto:
         return None
     limpio = "".join(c for c in texto if c.isprintable()).strip().upper().translate(_TRADUCCION_TECLADO)
     if not limpio:
         return None
-    if RE_CODIGO.fullmatch(limpio):
-        return limpio
-    candidatos = [c.strip("-") for c in re.split(r"[^A-Z0-9-]+", limpio) if c]
+    parametro = _RE_PARAMETRO.search(limpio)
+    if parametro:
+        return parametro.group(1).strip("-.") or None
+    if RE_CODIGO.fullmatch(limpio) and any(ch.isdigit() for ch in limpio):
+        return limpio.rstrip(".")
+    candidatos = [c.strip("-.") for c in re.split(r"[^A-Z0-9.-]+", limpio) if c]
     candidatos = [c for c in candidatos if RE_CODIGO.fullmatch(c) and any(ch.isdigit() for ch in c)]
     return candidatos[-1] if candidatos else None
+
+
+def contenido_qr(codigo: str, url_base: Optional[str] = None) -> str:
+    """Lo que se graba en el QR: la URL de la página móvil con ?c=CÓDIGO si
+    hay una configurada (el celular abre el panel directo con la cámara), si
+    no el código pelado. La pistola de la PC lee las dos formas."""
+    if not url_base:
+        return codigo
+    base = url_base.strip()
+    return f"{base}{'&' if '?' in base else '?'}c={codigo}"
+
+
+def url_base_movil() -> Optional[str]:
+    """data/config.json -> {"movil": {"url_base": "https://usuario.github.io/fire-station/movil/"}}."""
+    try:
+        from app.paths import get_writable_dir, leer_config_json
+
+        datos = leer_config_json(get_writable_dir("data") / "config.json") or {}
+        valor = (datos.get("movil") or {}).get("url_base")
+    except Exception:  # noqa: BLE001 - sin config la etiqueta lleva el código pelado
+        return None
+    valor = str(valor or "").strip()
+    return valor if valor.lower().startswith("https://") else None
 
 
 # -----------------------------------------------------------------------------
@@ -74,6 +108,7 @@ def qr_qimage(codigo: str, lado_px: int = 220):
 
 def guardar_qr(codigo: str, ruta: Path) -> Path:
     ruta = Path(ruta)
+    codigo = contenido_qr(codigo, url_base_movil())
     datos = qr_svg(codigo) if ruta.suffix.lower() == ".svg" else qr_png(codigo, escala=16)
     ruta.write_bytes(datos)
     return ruta
@@ -105,6 +140,7 @@ def dibujar_etiquetas(dispositivo, activos: Sequence[Tuple[str, str, str]]) -> i
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QFont, QPainter, QPen
 
+    url_base = url_base_movil()
     pintor = QPainter(dispositivo)
     try:
         pagina = dispositivo.pageLayout().paintRectPixels(dispositivo.resolution())
@@ -134,7 +170,7 @@ def dibujar_etiquetas(dispositivo, activos: Sequence[Tuple[str, str, str]]) -> i
             lado_qr = min(celda.height() * 0.86, celda.width() * 0.45)
             rect_qr = QRectF(celda.left() + celda.height() * 0.07, celda.top() + (celda.height() - lado_qr) / 2,
                              lado_qr, lado_qr)
-            pintor.drawImage(rect_qr, qr_qimage(codigo, int(lado_qr)))
+            pintor.drawImage(rect_qr, qr_qimage(contenido_qr(codigo, url_base), int(lado_qr)))
             texto = QRectF(rect_qr.right() + margen, celda.top() + margen,
                            celda.right() - rect_qr.right() - 2 * margen, celda.height() - 2 * margen)
             pintor.setPen(Qt.GlobalColor.black)

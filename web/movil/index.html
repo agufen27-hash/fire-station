@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#b71c1c">
+<title>Fire Station Móvil</title>
+<!--
+  Fire Station · página web móvil (Cuartel 59).
+  Se aloja como sitio estático (GitHub Pages u otro): las Edge Functions de
+  Supabase no sirven HTML. Habla solo con la Edge Function `fs-movil`.
+  La etiqueta QR de cada activo apunta a  <esta página>?c=<CÓDIGO>.
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js" defer></script>
+<style>
+:root {
+  --fondo: #f4f4f5; --tarjeta: #ffffff; --texto: #18181b; --suave: #52525b; --borde: #d4d4d8;
+  --marca: #b71c1c; --marca-texto: #ffffff;
+  --verde: #15803d; --verde-f: #dcfce7; --amarillo: #a16207; --amarillo-f: #fef9c3;
+  --rojo: #b91c1c; --rojo-f: #fee2e2; --azul: #1d4ed8; --azul-f: #dbeafe;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fondo: #0f0f11; --tarjeta: #1c1c20; --texto: #f4f4f5; --suave: #a1a1aa; --borde: #3f3f46;
+    --verde: #4ade80; --verde-f: #14301f; --amarillo: #facc15; --amarillo-f: #3a3210;
+    --rojo: #f87171; --rojo-f: #3b1414; --azul: #93c5fd; --azul-f: #172554;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--fondo); color: var(--texto);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: var(--marca); color: var(--marca-texto);
+  padding: 10px 16px; display: flex; align-items: center; gap: 10px; }
+header h1 { font-size: 17px; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header button { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,.5);
+  border-radius: 8px; padding: 6px 10px; font-size: 14px; }
+main { max-width: 640px; margin: 0 auto; padding: 16px 16px 96px; }
+.tarjeta { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+h2 { font-size: 20px; margin: 0 0 4px; }
+h3 { font-size: 16px; margin: 0 0 8px; }
+.suave { color: var(--suave); font-size: 14px; }
+label { display: block; font-size: 14px; color: var(--suave); margin: 10px 0 4px; }
+input, select, textarea { width: 100%; font: inherit; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--borde); background: var(--fondo); color: var(--texto); }
+textarea { min-height: 64px; resize: vertical; }
+button.primario, button.secundario { width: 100%; font: inherit; font-weight: 600; padding: 14px; border-radius: 12px;
+  border: 0; margin-top: 12px; min-height: 52px; }
+button.primario { background: var(--marca); color: var(--marca-texto); }
+button.secundario { background: transparent; color: var(--texto); border: 1px solid var(--borde); }
+button:disabled { opacity: .55; }
+.fila { display: flex; gap: 10px; align-items: center; }
+.fila > * { flex: 1; }
+.chip { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.VERDE, .OPERATIVO, .AL_DIA, .COMPLETO, .COMPLETA, .VIGENTE, .APROBADO { background: var(--verde-f); color: var(--verde); }
+.AMARILLO, .POR_VENCER, .PENDIENTE, .CON_OBSERVACIONES, .PARCIAL, .SIN_DATO, .CON_NOVEDADES { background: var(--amarillo-f); color: var(--amarillo); }
+.ROJO, .VENCIDA, .FALLA, .FUERA_DE_SERVICIO, .FALLIDO, .EN_REPARACION { background: var(--rojo-f); color: var(--rojo); }
+.semaforo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.luz { border-radius: 12px; padding: 12px; border: 2px solid transparent; text-align: left; font: inherit; color: inherit; }
+.luz b { display: block; font-size: 16px; }
+.luz span { font-size: 13px; }
+.luz.VERDE { border-color: var(--verde); } .luz.AMARILLO { border-color: var(--amarillo); } .luz.ROJO { border-color: var(--rojo); }
+.punto { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.punto.VERDE { background: var(--verde); } .punto.AMARILLO { background: var(--amarillo); } .punto.ROJO { background: var(--rojo); }
+.item { border-top: 1px solid var(--borde); padding: 12px 0; }
+.item:first-of-type { border-top: 0; }
+.opciones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+.opciones button { font: inherit; font-size: 14px; padding: 10px 4px; min-height: 46px; border-radius: 10px;
+  border: 1px solid var(--borde); background: var(--fondo); color: var(--texto); }
+.opciones button.sel-OK, .opciones button.sel-PRESENTE { background: var(--verde-f); color: var(--verde); border-color: var(--verde); font-weight: 700; }
+.opciones button.sel-FALLA, .opciones button.sel-FALTANTE, .opciones button.sel-DANADO { background: var(--rojo-f); color: var(--rojo); border-color: var(--rojo); font-weight: 700; }
+.opciones button.sel-NO_APLICA { background: var(--azul-f); color: var(--azul); border-color: var(--azul); font-weight: 700; }
+.codigo { font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+.aviso { border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 14px; }
+.aviso.error { background: var(--rojo-f); color: var(--rojo); }
+.aviso.ok { background: var(--verde-f); color: var(--verde); }
+.aviso.info { background: var(--azul-f); color: var(--azul); }
+.barra { position: fixed; left: 0; right: 0; bottom: 0; background: var(--tarjeta); border-top: 1px solid var(--borde);
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); z-index: 6; }
+.barra .contenido { max-width: 640px; margin: 0 auto; }
+.barra button { margin-top: 0; }
+#escaner video { width: 100%; border-radius: 12px; background: #000; }
+dialog { border: 0; border-radius: 16px; padding: 20px; width: min(92vw, 420px); background: var(--tarjeta); color: var(--texto); }
+dialog::backdrop { background: rgba(0,0,0,.55); }
+.pin { font-size: 28px; letter-spacing: 8px; text-align: center; }
+.progreso { height: 8px; border-radius: 4px; background: var(--borde); overflow: hidden; margin-top: 6px; }
+.progreso div { height: 100%; background: var(--verde); }
+.huella { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.oculto { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titulo">🚒 Fire Station · Cuartel 59</h1>
+  <button id="btnEscanear" class="oculto" type="button">📷 QR</button>
+  <button id="btnSalir" class="oculto" type="button">Salir</button>
+</header>
+<main id="app"></main>
+<div id="barra" class="barra oculto"><div class="contenido" id="barraContenido"></div></div>
+
+<dialog id="dlgPin">
+  <form method="dialog" id="formPin">
+    <h3>Firmar con tu PIN</h3>
+    <p class="suave" id="pinDetalle"></p>
+    <input id="pinFirma" class="pin" type="password" inputmode="numeric" autocomplete="off" pattern="\d*" maxlength="10" required>
+    <div class="fila">
+      <button class="secundario" value="cancelar" type="button" id="pinCancelar">Cancelar</button>
+      <button class="primario" value="ok" type="submit">Firmar</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+// URL de la Edge Function (proyecto de Supabase del cuartel).
+const API = "https://uzwegoetekpdommmrnrv.supabase.co/functions/v1/fs-movil";
+
+const MOTIVOS = {
+  CREDENCIALES_INVALIDAS: "Legajo o PIN incorrectos.",
+  BLOQUEADO: "Demasiados intentos fallidos. Esperá 15 minutos.",
+  SIN_PIN_SINCRONIZADO: "Tu PIN todavía no está en la nube: pedí que sincronicen el padrón desde la PC del cuartel.",
+  PIN_DE_FABRICA: "Seguís con el PIN de fábrica. Cambialo en la PC del cuartel antes de usar el celular.",
+  SESION_VENCIDA: "La sesión venció. Ingresá de nuevo.",
+  CODIGO_DESCONOCIDO: "Ese código QR no corresponde a ningún activo del cuartel.",
+  CODIGO_INVALIDO: "El código leído no es válido.",
+  DADO_DE_BAJA: "Ese activo fue dado de baja.",
+  RESPUESTAS_INCOMPLETAS: "Faltan tareas por responder: todas son obligatorias.",
+  FALTA_OBSERVACION_FALLA: "Toda falla necesita una observación.",
+  TAREA_AJENA: "Las tareas cambiaron mientras completabas el checklist. Volvé a abrirlo.",
+  ITEMS_INCOMPLETOS: "Faltan ítems por verificar.",
+  FALTA_OBSERVACION: "Todo ítem faltante o dañado necesita una observación.",
+  ITEM_AJENO: "El inventario de la unidad cambió. Volvé a abrir el control.",
+  UBICACION_SIN_ITEMS: "Esta unidad no tiene ítems cargados en el inventario.",
+  LECTURA_MENOR_A_LA_ANTERIOR: "La lectura es menor que la anterior. Si fue un error de carga, avisale a un administrador.",
+  VALOR_INVALIDO: "El valor no es válido.",
+  FALTA_VALOR_MEDIDOR: "Indicá la lectura del medidor al momento del service.",
+  PREVENTIVO_NO_APLICA: "Ese preventivo no corresponde a esta unidad.",
+  PRUEBA_HIDRAULICA_VENCIDA: "Prueba hidráulica VENCIDA: el cilindro NO se puede recargar.",
+  VIDA_UTIL_VENCIDA: "Vida útil VENCIDA: el cilindro NO se puede recargar.",
+  CILINDRO_FUERA_DE_SERVICIO: "El cilindro está fuera de servicio: no se puede recargar.",
+  PRESION_FINAL_MENOR: "La presión final no puede ser menor que la inicial.",
+  SOBREPRESION: "Presión final por encima del 110 % de la nominal. Verificá la lectura del manómetro.",
+  PRESIONES_INVALIDAS: "Las presiones no son válidas.",
+  FECHA_FUERA_DE_RANGO: "La fecha/hora del celular no es válida. Revisá el reloj del teléfono.",
+  ITEM_INEXISTENTE_O_DADO_DE_BAJA: "El activo ya no existe o fue dado de baja.",
+  DATOS_INVALIDOS: "Algún dato no es válido.",
+  DATOS_INCOMPLETOS: "Completá legajo y PIN (4 a 10 dígitos).",
+  ERROR_SERVIDOR: "Error del servidor. Probá de nuevo en un momento.",
+};
+const FRECUENCIAS = { DIARIA: "Diaria", SEMANAL: "Semanal", MENSUAL: "Mensual" };
+const MEDIDORES = { ODOMETRO_KM: ["Odómetro", "km"], HORAS_BOMBA: ["Horas de bomba", "h"], HORAS_MOTOR: ["Horas de motor", "h"] };
+const ESTADOS = { AL_DIA: "Al día", POR_VENCER: "Por vencer", PENDIENTE: "Pendiente", VENCIDA: "Vencida", FALLA: "Con falla",
+  OPERATIVO: "Operativo", CON_OBSERVACIONES: "Con observaciones", FUERA_DE_SERVICIO: "Fuera de servicio",
+  EN_REPARACION: "En reparación", VIGENTE: "Vigente", SIN_DATO: "Sin dato", COMPLETA: "Completa", PARCIAL: "Parcial",
+  COMPLETO: "Completo", CON_NOVEDADES: "Con novedades", VERDE: "Al día", AMARILLO: "Atención", ROJO: "Vencido" };
+
+const $ = (s) => document.querySelector(s);
+const app = $("#app");
+const almacen = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
+};
+let sesion = null;              // {token, nombre, legajo, rol}
+let panelActual = null;         // último panel de QR mostrado
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+const legible = (e) => ESTADOS[e] || e || "—";
+const chip = (e, texto) => `<span class="chip ${esc(e)}">${esc(texto ?? legible(e))}</span>`;
+function fecha(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+const num = (n, dec = 0) => n == null ? "—" : Number(n).toLocaleString("es-AR", { maximumFractionDigits: dec });
+const mensaje = (r) => MOTIVOS[r?.motivo] || (r?.motivo ? `No se pudo completar (${r.motivo}).` : "Sin conexión. Revisá la señal y reintentá.");
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
+
+async function api(ruta, opciones = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (sesion?.token) headers["x-fs-sesion"] = sesion.token;
+  let resp;
+  try {
+    resp = await fetch(API + ruta, { ...opciones, headers });
+  } catch {
+    return { ok: false, motivo: null, sinRed: true };
+  }
+  let datos;
+  try { datos = await resp.json(); } catch { datos = { ok: false, motivo: "ERROR_SERVIDOR" }; }
+  if (resp.status === 401 && datos.motivo === "SESION_VENCIDA") {
+    cerrarSesionLocal();
+    pantallaLogin(MOTIVOS.SESION_VENCIDA);
+  }
+  return datos;
+}
+
+function barra(html) {
+  $("#barraContenido").innerHTML = html || "";
+  $("#barra").classList.toggle("oculto", !html);
+}
+
+// ---------------------------------------------------------------- PIN de firma
+function pedirPin(detalle) {
+  return new Promise((resolver) => {
+    const dlg = $("#dlgPin");
+    $("#pinDetalle").textContent = detalle;
+    $("#pinFirma").value = "";
+    const cerrar = (valor) => { dlg.close(); resolver(valor); };
+    $("#pinCancelar").onclick = () => cerrar(null);
+    $("#formPin").onsubmit = (ev) => { ev.preventDefault(); cerrar($("#pinFirma").value.trim()); };
+    dlg.showModal();
+    setTimeout(() => $("#pinFirma").focus(), 50);
+  });
+}
+
+/** Firma y envía. `estado` guarda cliente_id y hora de la primera tentativa (reintentos idempotentes). */
+async function firmar(accion, datos, estado, detalle) {
+  const pin = await pedirPin(detalle);
+  if (!pin) return null;
+  estado.cliente_id ||= uuid();
+  estado.fecha_hora ||= new Date().toISOString();
+  return api("/firmar", { method: "POST", body: JSON.stringify({ accion, pin, datos, cliente_id: estado.cliente_id,
+                                                                  fecha_hora: estado.fecha_hora }) });
+}
+
+function pantallaFirmado(r, titulo, volver) {
+  barra("");
+  app.innerHTML = `
+    <div class="tarjeta">
+      <h2>✅ ${esc(titulo)}</h2>
+      ${r.resultado ? `<p>Resultado: ${chip(r.resultado)}</p>` : ""}
+      ${r.porcentaje_carga != null ? `<p>Carga: <b>${num(r.porcentaje_carga, 1)} %</b></p>` : ""}
+      ${(r.avisos || []).map((a) => `<div class="aviso info">${esc(a === "PRUEBA_HIDRAULICA_POR_VENCER"
+          ? "La prueba hidráulica vence en menos de 60 días." : "El cilindro no tiene cargada la fecha de prueba hidráulica.")}</div>`).join("")}
+      ${r.cambio_estado ? `<div class="aviso error">El activo quedó ${esc(legible(r.estado_item))}.</div>` : ""}
+      <p class="suave">Firmado por <b>${esc(r.firmado_por?.nombre)}</b> (legajo ${esc(r.firmado_por?.legajo)}) · ${esc(fecha(new Date().toISOString()))}</p>
+      ${r.ya_aplicado ? `<div class="aviso info">Ya estaba registrado (reenvío): no se duplicó.</div>` : ""}
+      ${r.huella ? `<p class="suave">Huella del registro (SHA-256):</p><p class="huella">${esc(r.huella)}</p>` : ""}
+      <button class="primario" type="button" id="btnVolver">Volver a la unidad</button>
+      <button class="secundario" type="button" id="btnOtro">📷 Escanear otro QR</button>
+    </div>`;
+  $("#btnVolver").onclick = volver;
+  $("#btnOtro").onclick = abrirEscaner;
+}
+
+// ---------------------------------------------------------------- Login
+function pantallaLogin(aviso) {
+  $("#btnEscanear").classList.add("oculto");
+  $("#btnSalir").classList.add("oculto");
+  $("#titulo").textContent = "🚒 Fire Station · Cuartel 59";
+  barra("");
+  app.innerHTML = `
+    <div class="tarjeta">
+      <h2>Ingresar</h2>
+      <p class="suave">Con tu legajo y tu PIN personal (el mismo de la PC del cuartel).</p>
+      ${aviso ? `<div class="aviso error">${esc(aviso)}</div>` : ""}
+      <form id="formLogin">
+        <label for="legajo">Legajo</label>
+        <input id="legajo" autocomplete="username" required maxlength="20" value="${esc(almacen.get("fs_legajo") || "")}">
+        <label for="pin">PIN</label>
+        <input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" required maxlength="10">
+        <button class="primario" type="submit" id="btnIngresar">Ingresar</button>
+      </form>
+    </div>`;
+  $("#formLogin").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = $("#btnIngresar");
+    btn.disabled = true;
+    const legajo = $("#legajo").value.trim();
+    const r = await api("/login", { method: "POST", body: JSON.stringify({ legajo, pin: $("#pin").value.trim() }) });
+    btn.disabled = false;
+    if (!r.ok) {
+      const extra = r.motivo === "BLOQUEADO" && r.hasta ? ` (hasta las ${new Date(r.hasta).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })})` : "";
+      return pantallaLogin(mensaje(r) + extra);
+    }
+    sesion = { token: r.token, nombre: r.nombre, legajo: r.legajo, rol: r.rol };
+    almacen.set("fs_sesion", JSON.stringify(sesion));
+    almacen.set("fs_legajo", legajo);
+    inicio();
+  };
+}
+
+function cerrarSesionLocal() {
+  sesion = null;
+  almacen.set("fs_sesion", null);
+}
+
+// ---------------------------------------------------------------- Inicio / escaneo
+function codigoDeUrl() {
+  const c = new URLSearchParams(location.search).get("c");
+  return c ? c.trim().toUpperCase() : null;
+}
+
+function inicio() {
+  $("#btnEscanear").classList.remove("oculto");
+  $("#btnSalir").classList.remove("oculto");
+  const c = codigoDeUrl();
+  if (c) return abrirCodigo(c);
+  pantallaInicio();
+}
+
+function pantallaInicio(aviso) {
+  $("#titulo").textContent = "🚒 Fire Station · Cuartel 59";
+  barra("");
+  app.innerHTML = `
+    <div class="tarjeta">
+      <h2>Hola, ${esc(sesion.nombre)}</h2>
+      <p class="suave">Legajo ${esc(sesion.legajo)}</p>
+      ${aviso ? `<div class="aviso error">${esc(aviso)}</div>` : ""}
+      <button class="primario" type="button" id="btnQr">📷 Escanear QR de la unidad o del tubo</button>
+      <form id="formCodigo">
+        <label for="codigo">…o escribí el código de la etiqueta</label>
+        <div class="fila"><input id="codigo" placeholder="A1, A1-07, DEP-03" autocapitalize="characters" maxlength="40">
+        <button class="secundario" type="submit" style="flex:0 0 96px;margin-top:0">Abrir</button></div>
+      </form>
+    </div>`;
+  $("#btnQr").onclick = abrirEscaner;
+  $("#formCodigo").onsubmit = (ev) => { ev.preventDefault(); const c = $("#codigo").value.trim(); if (c) abrirCodigo(c); };
+}
+
+let flujoCamara = null;
+function detenerCamara() {
+  if (flujoCamara) { flujoCamara.getTracks().forEach((t) => t.stop()); flujoCamara = null; }
+}
+
+async function abrirEscaner() {
+  barra("");
+  app.innerHTML = `
+    <div class="tarjeta" id="escaner">
+      <h3>Apuntá al código QR</h3>
+      <video id="video" playsinline muted></video>
+      <canvas id="lienzo" class="oculto"></canvas>
+      <div id="escAviso" class="suave">Iniciando la cámara…</div>
+      <button class="secundario" type="button" id="btnCancelarEsc">Cancelar</button>
+    </div>`;
+  $("#btnCancelarEsc").onclick = () => { detenerCamara(); pantallaInicio(); };
+  try {
+    flujoCamara = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+  } catch {
+    $("#escAviso").textContent = "No se pudo usar la cámara. Escaneá con la cámara del teléfono o escribí el código.";
+    return;
+  }
+  const video = $("#video");
+  video.srcObject = flujoCamara;
+  await video.play();
+  $("#escAviso").textContent = "Buscando un código…";
+  const detector = "BarcodeDetector" in window ? new BarcodeDetector({ formats: ["qr_code"] }) : null;
+  const lienzo = $("#lienzo");
+  const ctx = lienzo.getContext("2d", { willReadFrequently: true });
+  const ciclo = async () => {
+    if (!flujoCamara) return;
+    let texto = null;
+    try {
+      if (detector) {
+        const r = await detector.detect(video);
+        texto = r[0]?.rawValue || null;
+      } else if (window.jsQR && video.videoWidth) {
+        lienzo.width = video.videoWidth; lienzo.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0);
+        texto = window.jsQR(ctx.getImageData(0, 0, lienzo.width, lienzo.height).data, lienzo.width, lienzo.height)?.data || null;
+      }
+    } catch { /* cuadro ilegible */ }
+    if (texto) {
+      detenerCamara();
+      if (navigator.vibrate) navigator.vibrate(80);
+      return abrirCodigo(texto);
+    }
+    requestAnimationFrame(ciclo);
+  };
+  requestAnimationFrame(ciclo);
+}
+
+async function abrirCodigo(codigo) {
+  detenerCamara();
+  barra("");
+  app.innerHTML = `<div class="tarjeta"><p class="suave">Buscando ${esc(codigo)}…</p></div>`;
+  const r = await api(`/qr?c=${encodeURIComponent(codigo)}`);
+  if (!sesion) return;
+  if (!r.ok) {
+    const extra = r.motivo === "DADO_DE_BAJA" && r.nombre ? ` «${r.nombre}»${r.motivo_baja ? ": " + r.motivo_baja : ""}` : "";
+    return pantallaInicio(mensaje(r) + extra);
+  }
+  panelActual = r;
+  const url = new URL(location.href);
+  url.searchParams.set("c", r.item?.codigo_qr || r.ubicacion?.codigo || codigo);
+  history.replaceState(null, "", url);
+  mostrarPanel(r);
+}
+
+const recargarPanel = () => abrirCodigo(panelActual.item?.codigo_qr || panelActual.ubicacion?.codigo);
+
+// ---------------------------------------------------------------- Paneles
+function mostrarPanel(p) {
+  barra("");
+  if (p.tipo === "UBICACION") {
+    $("#titulo").textContent = `${p.ubicacion.codigo} · ${p.ubicacion.nombre}`;
+    app.innerHTML = tarjetaControl(p.control);
+    enlazarControl(p.control);
+    return;
+  }
+  const it = p.item;
+  $("#titulo").textContent = `${it.codigo_qr} · ${it.nombre}`;
+  const ev = p.evaluacion || {};
+  let html = `
+    <div class="tarjeta">
+      <div class="fila" style="align-items:flex-start">
+        <div><h2>${esc(it.nombre)}</h2>
+          <div class="suave"><span class="codigo">${esc(it.codigo_qr)}</span> · ${esc(it.ubicacion)}</div>
+          ${it.marca_modelo ? `<div class="suave">${esc(it.marca_modelo)}</div>` : ""}
+          ${it.numero_serie ? `<div class="suave">N° de serie / dominio: ${esc(it.numero_serie)}</div>` : ""}
+        </div>
+        <div style="flex:0 0 auto;text-align:right">${chip(it.estado)}</div>
+      </div>
+      ${it.motivo_estado ? `<div class="aviso error">${esc(it.motivo_estado)}</div>` : ""}
+      ${(ev.motivos || []).length ? `<div class="aviso error"><b>${esc(legible(ev.estado_general))}:</b> ${
+        ev.motivos.map((m) => esc(m.titulo)).join(" · ")}</div>` : ""}
+    </div>`;
+
+  if (p.tipo === "ERA") html += tarjetaEra(p);
+  if ((p.frecuencias || []).length) {
+    html += `<div class="tarjeta"><h3>Tareas de control</h3><div class="semaforo">${p.frecuencias.map((f) => `
+      <button class="luz ${esc(f.semaforo)}" type="button" data-frecuencia="${esc(f.frecuencia)}">
+        <b><span class="punto ${esc(f.semaforo)}"></span>${esc(FRECUENCIAS[f.frecuencia] || f.frecuencia)}</b>
+        <span>${f.tareas} tarea(s) · ${f.ultima_revision ? "última " + esc(fecha(f.ultima_revision)) : "nunca hecha"}</span>
+      </button>`).join("")}</div></div>`;
+  }
+  if (p.tipo === "MOVIL" && p.control) html += tarjetaControl(p.control);
+  if ((p.preventivos || []).length || p.tipo === "MOVIL") html += tarjetaPreventivos(p);
+  app.innerHTML = html;
+
+  app.querySelectorAll("[data-frecuencia]").forEach((b) => (b.onclick = () => pantallaChecklist(p, b.dataset.frecuencia)));
+  if (p.tipo === "MOVIL" && p.control) enlazarControl(p.control);
+  if (p.tipo === "ERA") enlazarEra(p);
+  enlazarPreventivos(p);
+}
+
+function tarjetaControl(c) {
+  if (!c) return "";
+  return `<div class="tarjeta">
+    <h3>Control de inventario de la unidad</h3>
+    <p><span class="punto ${esc(c.semaforo)}"></span>${chip(c.estado)}
+      <span class="suave"> · ${c.ultimo_control ? `último ${esc(fecha(c.ultimo_control))} (${esc(c.ultimo_responsable || "—")})` : "nunca controlado"}
+      · ${c.items_a_controlar} ítems · ${esc((FRECUENCIAS[c.frecuencia_control] || "").toLowerCase())}</span></p>
+    ${c.ultimo_resultado === "CON_NOVEDADES" ? `<div class="aviso error">Último control con novedades: ${c.ultimos_faltantes} faltante(s), ${c.ultimos_danados} dañado(s).</div>` : ""}
+    <button class="primario" type="button" id="btnControl" ${c.items_a_controlar ? "" : "disabled"}>📋 Hacer control de inventario</button>
+  </div>`;
+}
+function enlazarControl(c) {
+  const b = $("#btnControl");
+  if (b) b.onclick = () => pantallaControl(c.ubicacion_id);
+}
+
+function tarjetaEra(p) {
+  const e = p.era;
+  return `<div class="tarjeta">
+    <h3>Cilindro ERA</h3>
+    <p>Presión nominal: <b>${num(e.presion_nominal, 1)} ${esc(e.unidad_presion)}</b>${e.capacidad_litros ? ` · ${num(e.capacidad_litros, 1)} L` : ""}${e.material ? ` · ${esc(e.material.toLowerCase())}` : ""}</p>
+    <p>Prueba hidráulica: ${chip(e.estado_prueba)} <span class="suave">${e.vencimiento_prueba_hidraulica ? "vence " + esc(new Date(e.vencimiento_prueba_hidraulica + "T12:00").toLocaleDateString("es-AR")) : ""}</span></p>
+    ${e.vida_util_vencida ? `<div class="aviso error">Vida útil vencida.</div>` : ""}
+    <p class="suave">Última recarga: ${e.ultima_recarga ? `${esc(fecha(e.ultima_recarga))} · ${num(e.ultima_presion_final, 1)} ${esc(e.unidad_presion)} (${num(e.ultimo_porcentaje, 1)} %) · ${esc(e.ultima_recarga_por)}` : "sin registros"}</p>
+    <button class="primario" type="button" id="btnRecarga">⛽ Registrar recarga</button>
+    ${(p.recargas || []).length ? `<details style="margin-top:10px"><summary class="suave">Últimas ${p.recargas.length} recargas</summary>
+      ${p.recargas.map((r) => `<div class="item suave">${esc(fecha(r.fecha_hora))} · ${num(r.presion_inicial, 1)} → <b>${num(r.presion_final, 1)}</b> ${esc(r.unidad)} · ${chip(r.resultado)} · ${esc(r.responsable)} (leg. ${esc(r.legajo)})</div>`).join("")}
+    </details>` : ""}
+  </div>`;
+}
+function enlazarEra(p) { $("#btnRecarga").onclick = () => pantallaRecarga(p); }
+
+function tarjetaPreventivos(p) {
+  const lect = Object.fromEntries((p.lecturas || []).map((l) => [l.medidor, l]));
+  return `<div class="tarjeta">
+    <h3>Mantenimiento programado</h3>
+    ${(p.lecturas || []).map((l) => `<p class="suave">${esc(MEDIDORES[l.medidor]?.[0] || l.medidor)}: <b>${num(l.valor, 1)} ${esc(MEDIDORES[l.medidor]?.[1] || "")}</b> · ${esc(fecha(l.fecha_hora))}</p>`).join("")}
+    ${(p.preventivos || []).map((v) => {
+      const unidad = MEDIDORES[v.medidor]?.[1] || "";
+      const partes = [];
+      if (v.medidor && v.restante != null) partes.push(v.restante > 0 ? `faltan ${num(v.restante, 1)} ${unidad}` : `pasado ${num(-v.restante, 1)} ${unidad}`);
+      if (v.medidor && v.restante == null && v.ultima_fecha) partes.push(`falta la lectura de ${esc((MEDIDORES[v.medidor]?.[0] || "").toLowerCase())}`);
+      if (v.dias_restantes != null) partes.push(v.dias_restantes > 0 ? `faltan ${v.dias_restantes} días` : `vencido hace ${-v.dias_restantes} días`);
+      if (!v.ultima_fecha) partes.push("registrá el último service hecho como punto de partida");
+      return `<div class="item"><b><span class="punto ${esc(v.semaforo)}"></span>${esc(v.titulo)}</b> ${chip(v.estado)}
+        <div class="suave">${partes.map(esc).join(" · ")}</div>
+        <div class="suave">${v.ultima_fecha ? `Último: ${esc(fecha(v.ultima_fecha))}${v.ultimo_valor != null ? ` a ${num(v.ultimo_valor, 1)} ${unidad}` : ""} · ${esc(v.ultimo_responsable)}` : ""}</div>
+      </div>`;
+    }).join("")}
+    <div class="fila">
+      <button class="secundario" type="button" id="btnLectura">📟 Cargar lectura</button>
+      ${(p.preventivos || []).length ? `<button class="secundario" type="button" id="btnService">🔧 Registrar service</button>` : ""}
+    </div>
+  </div>`;
+}
+function enlazarPreventivos(p) {
+  const l = $("#btnLectura"); if (l) l.onclick = () => pantallaLectura(p);
+  const s = $("#btnService"); if (s) s.onclick = () => pantallaService(p);
+}
+
+// ---------------------------------------------------------------- Checklist de tareas
+function pantallaChecklist(p, frecuencia) {
+  const tareas = p.tareas.filter((t) => t.frecuencia === frecuencia);
+  const resp = {}; const obs = {}; const estado = {};
+  $("#titulo").textContent = `${p.item.codigo_qr} · ${FRECUENCIAS[frecuencia]}`;
+  app.innerHTML = `
+    <div class="tarjeta"><h2>Checklist ${esc(FRECUENCIAS[frecuencia].toLowerCase())}</h2>
+      <p class="suave">${esc(p.item.nombre)} · Todas las tareas son obligatorias. Una falla requiere observación.</p></div>
+    <div class="tarjeta">${tareas.map((t) => `
+      <div class="item" data-tarea="${esc(t.tarea_id)}">
+        <b>${t.critica ? "⚠️ " : ""}${esc(t.titulo)}</b> ${chip(t.semaforo, t.dias_transcurridos != null && t.ultima_fecha ? `hace ${t.dias_transcurridos} d` : legible(t.estado_tarea))}
+        ${t.descripcion ? `<div class="suave">${esc(t.descripcion)}</div>` : ""}
+        ${t.ultimo_estado === "FALLA" ? `<div class="aviso error">Última falla: ${esc(t.ultima_observacion)}</div>` : ""}
+        <div class="opciones">
+          <button type="button" data-v="OK">✔ OK</button><button type="button" data-v="FALLA">✖ Falla</button><button type="button" data-v="NO_APLICA">N/A</button>
+        </div>
+        <textarea class="oculto" placeholder="Observación"></textarea>
+      </div>`).join("")}
+      <label for="obsGeneral">Observaciones generales (opcional)</label>
+      <textarea id="obsGeneral"></textarea>
+      <div id="avisoChk"></div>
+    </div>`;
+  app.querySelectorAll("[data-tarea]").forEach((fila) => {
+    const id = fila.dataset.tarea;
+    const ta = fila.querySelector("textarea");
+    fila.querySelectorAll("[data-v]").forEach((b) => (b.onclick = () => {
+      resp[id] = b.dataset.v;
+      fila.querySelectorAll("[data-v]").forEach((x) => (x.className = x === b ? `sel-${x.dataset.v}` : ""));
+      ta.classList.toggle("oculto", resp[id] === "OK");
+      ta.placeholder = resp[id] === "FALLA" ? "¿Qué se encontró? (obligatorio)" : "Observación (opcional)";
+      contar();
+    }));
+    ta.oninput = () => (obs[id] = ta.value);
+  });
+  const contar = () => {
+    const n = Object.keys(resp).length;
+    $("#bFirmar").textContent = n < tareas.length ? `Faltan ${tareas.length - n} de ${tareas.length}` : "✍️ Firmar checklist";
+  };
+  barra(`<div class="fila"><button class="secundario" type="button" id="bVolver" style="flex:0 0 96px;margin-top:0">Volver</button><button class="primario" type="button" id="bFirmar" style="margin-top:0"></button></div>`);
+  $("#bVolver").onclick = () => mostrarPanel(p);
+  contar();
+  $("#bFirmar").onclick = async () => {
+    const aviso = $("#avisoChk");
+    const falta = tareas.find((t) => !resp[t.tarea_id]);
+    if (falta) { aviso.innerHTML = `<div class="aviso error">Falta responder: ${esc(falta.titulo)}</div>`; return; }
+    const sinObs = tareas.find((t) => resp[t.tarea_id] === "FALLA" && !(obs[t.tarea_id] || "").trim());
+    if (sinObs) { aviso.innerHTML = `<div class="aviso error">Describí la falla de «${esc(sinObs.titulo)}».</div>`; return; }
+    $("#bFirmar").disabled = true;
+    const r = await firmar("CHECKLIST", {
+      item_id: p.item.id, frecuencia, observaciones: $("#obsGeneral").value,
+      respuestas: tareas.map((t) => ({ tarea_id: t.tarea_id, estado: resp[t.tarea_id], observacion: obs[t.tarea_id] || "" })),
+    }, estado, `Checklist ${FRECUENCIAS[frecuencia].toLowerCase()} de ${p.item.nombre}`);
+    $("#bFirmar").disabled = false;
+    if (!r) return;
+    if (!r.ok) { aviso.innerHTML = `<div class="aviso error">${esc(mensaje(r))}</div>`; return; }
+    pantallaFirmado(r, "Checklist registrado", recargarPanel);
+  };
+}
+
+// ---------------------------------------------------------------- Control de inventario
+async function pantallaControl(ubicacionId) {
+  barra("");
+  app.innerHTML = `<div class="tarjeta"><p class="suave">Cargando el inventario de la unidad…</p></div>`;
+  const pl = await api(`/control?u=${encodeURIComponent(ubicacionId)}`);
+  if (!pl.ok) return pantallaInicio(mensaje(pl));
+  const items = pl.grupos.flatMap((g) => g.items);
+  const resp = {}; const obs = {}; const estado = {};
+  $("#titulo").textContent = `${pl.ubicacion.codigo} · Control de inventario`;
+  app.innerHTML = `
+    <div class="tarjeta"><h2>Control de inventario</h2>
+      <p class="suave">${esc(pl.ubicacion.nombre)} · Verificá ítem por ítem. Este control NO modifica el inventario:
+      las novedades le llegan al administrador.</p>
+      <div class="progreso"><div id="prog" style="width:0%"></div></div></div>
+    ${pl.grupos.map((g) => `<div class="tarjeta"><h3>${esc(g.sububicacion)}</h3>${g.items.map((i) => `
+      <div class="item" data-item="${esc(i.item_id)}">
+        <b><span class="codigo">${esc(i.codigo_qr)}</span> ${esc(i.nombre)}</b>${i.cantidad > 1 ? ` <span class="suave">× ${i.cantidad}</span>` : ""}
+        ${i.ultimo_estado ? `<div class="aviso error">Novedad anterior: ${esc(legible(i.ultimo_estado === "DANADO" ? "Dañado" : "Faltante"))}${i.ultima_observacion ? " — " + esc(i.ultima_observacion) : ""}</div>` : ""}
+        <div class="opciones">
+          <button type="button" data-v="PRESENTE">☑ Presente</button><button type="button" data-v="FALTANTE">Falta</button><button type="button" data-v="DANADO">Dañado</button>
+        </div>
+        <textarea class="oculto" placeholder="Observación"></textarea>
+      </div>`).join("")}</div>`).join("")}
+    <div class="tarjeta"><label for="obsGeneral">Observaciones generales (opcional)</label><textarea id="obsGeneral"></textarea><div id="avisoCtl"></div></div>`;
+  const contar = () => {
+    const n = Object.keys(resp).length;
+    $("#prog").style.width = `${Math.round((n * 100) / items.length)}%`;
+    $("#bFirmar").textContent = n < items.length ? `Verificados ${n} de ${items.length}` : "✍️ Firmar control";
+  };
+  app.querySelectorAll("[data-item]").forEach((fila) => {
+    const id = fila.dataset.item;
+    const ta = fila.querySelector("textarea");
+    fila.querySelectorAll("[data-v]").forEach((b) => (b.onclick = () => {
+      resp[id] = b.dataset.v;
+      fila.querySelectorAll("[data-v]").forEach((x) => (x.className = x === b ? `sel-${x.dataset.v}` : ""));
+      ta.classList.remove("oculto");
+      ta.placeholder = resp[id] === "PRESENTE" ? "Observación (opcional)" : "¿Qué pasó? (obligatorio)";
+      contar();
+    }));
+    ta.oninput = () => (obs[id] = ta.value);
+  });
+  barra(`<div class="fila"><button class="secundario" type="button" id="bVolver" style="flex:0 0 96px;margin-top:0">Volver</button><button class="primario" type="button" id="bFirmar" style="margin-top:0"></button></div>`);
+  $("#bVolver").onclick = () => mostrarPanel(panelActual);
+  contar();
+  $("#bFirmar").onclick = async () => {
+    const aviso = $("#avisoCtl");
+    const falta = items.find((i) => !resp[i.item_id]);
+    if (falta) { aviso.innerHTML = `<div class="aviso error">Falta verificar ${esc(falta.codigo_qr)} ${esc(falta.nombre)}.</div>`; return; }
+    const sinObs = items.find((i) => resp[i.item_id] !== "PRESENTE" && !(obs[i.item_id] || "").trim());
+    if (sinObs) { aviso.innerHTML = `<div class="aviso error">Describí la novedad de ${esc(sinObs.codigo_qr)} ${esc(sinObs.nombre)}.</div>`; return; }
+    $("#bFirmar").disabled = true;
+    const r = await firmar("CONTROL", {
+      ubicacion_id: pl.ubicacion.id, observaciones: $("#obsGeneral").value,
+      items: items.map((i) => ({ item_id: i.item_id, estado: resp[i.item_id], observacion: obs[i.item_id] || "" })),
+    }, estado, `Control de inventario de ${pl.ubicacion.nombre} (${items.length} ítems)`);
+    $("#bFirmar").disabled = false;
+    if (!r) return;
+    if (!r.ok) { aviso.innerHTML = `<div class="aviso error">${esc(mensaje(r))}</div>`; return; }
+    r.resultado = r.resultado || "COMPLETO";
+    pantallaFirmado(r, `Control registrado: ${r.presentes} presentes, ${r.faltantes} faltantes, ${r.danados} dañados`, recargarPanel);
+  };
+}
+
+// ---------------------------------------------------------------- Recarga ERA
+function pantallaRecarga(p) {
+  const e = p.era;
+  const max = Math.round(e.presion_nominal * 1.1 * 10) / 10;
+  const estado = {};
+  $("#titulo").textContent = `${p.item.codigo_qr} · Recarga ERA`;
+  const bloqueo = e.estado_prueba === "VENCIDA" ? MOTIVOS.PRUEBA_HIDRAULICA_VENCIDA
+    : e.vida_util_vencida ? MOTIVOS.VIDA_UTIL_VENCIDA : p.item.estado !== "OPERATIVO" ? MOTIVOS.CILINDRO_FUERA_DE_SERVICIO : null;
+  app.innerHTML = `
+    <div class="tarjeta"><h2>Recarga de cilindro</h2>
+      <p class="suave">${esc(p.item.nombre)} · Serie ${esc(p.item.numero_serie)} · Nominal ${num(e.presion_nominal, 1)} ${esc(e.unidad_presion)}</p>
+      ${bloqueo ? `<div class="aviso error">${esc(bloqueo)}</div>` : ""}
+      <label for="pIni">Presión inicial (${esc(e.unidad_presion)})</label>
+      <input id="pIni" type="number" inputmode="decimal" min="0" step="0.1">
+      <label for="pFin">Presión final de carga (${esc(e.unidad_presion)})</label>
+      <input id="pFin" type="number" inputmode="decimal" min="0" step="0.1">
+      <div class="progreso"><div id="prog" style="width:0%"></div></div>
+      <p class="suave" id="pct">Máximo admitido: ${num(max, 1)} ${esc(e.unidad_presion)} (110 %).</p>
+      <label for="comp">Compresor (opcional)</label><input id="comp" maxlength="200">
+      <label for="obsR">Observaciones (opcional)</label><textarea id="obsR"></textarea>
+      <div id="avisoR"></div>
+    </div>`;
+  const calcular = () => {
+    const fin = parseFloat($("#pFin").value);
+    if (!Number.isFinite(fin)) return;
+    const pct = (fin * 100) / e.presion_nominal;
+    $("#prog").style.width = `${Math.min(100, pct)}%`;
+    $("#prog").style.background = fin > max ? "var(--rojo)" : pct >= 90 ? "var(--verde)" : "var(--amarillo)";
+    $("#pct").textContent = `${num(pct, 1)} % de la nominal · ${fin > max ? "POR ENCIMA DEL MÁXIMO" : pct >= 90 ? "carga completa" : "carga parcial"}`;
+  };
+  $("#pFin").oninput = calcular;
+  barra(`<div class="fila"><button class="secundario" type="button" id="bVolver" style="flex:0 0 96px;margin-top:0">Volver</button><button class="primario" type="button" id="bFirmar" style="margin-top:0" ${bloqueo ? "disabled" : ""}>✍️ Firmar recarga</button></div>`);
+  $("#bVolver").onclick = () => mostrarPanel(p);
+  $("#bFirmar").onclick = async () => {
+    const aviso = $("#avisoR");
+    const ini = parseFloat($("#pIni").value); const fin = parseFloat($("#pFin").value);
+    if (!Number.isFinite(ini) || !Number.isFinite(fin)) { aviso.innerHTML = `<div class="aviso error">Cargá las dos presiones.</div>`; return; }
+    if (fin < ini) { aviso.innerHTML = `<div class="aviso error">${esc(MOTIVOS.PRESION_FINAL_MENOR)}</div>`; return; }
+    if (fin > max) { aviso.innerHTML = `<div class="aviso error">${esc(MOTIVOS.SOBREPRESION)}</div>`; return; }
+    $("#bFirmar").disabled = true;
+    const r = await firmar("RECARGA", { item_id: p.item.id, presion_inicial: ini, presion_final: fin,
+      compresor: $("#comp").value, observaciones: $("#obsR").value }, estado,
+      `Recarga ${num(ini, 1)} → ${num(fin, 1)} ${e.unidad_presion} del cilindro ${p.item.numero_serie}`);
+    $("#bFirmar").disabled = false;
+    if (!r) return;
+    if (!r.ok) { aviso.innerHTML = `<div class="aviso error">${esc(mensaje(r))}</div>`; return; }
+    pantallaFirmado(r, "Recarga registrada", recargarPanel);
+  };
+}
+
+// ---------------------------------------------------------------- Lecturas y service
+function pantallaLectura(p) {
+  const estado = {};
+  $("#titulo").textContent = `${p.item.codigo_qr} · Lectura`;
+  const actuales = Object.fromEntries((p.lecturas || []).map((l) => [l.medidor, l.valor]));
+  app.innerHTML = `
+    <div class="tarjeta"><h2>Cargar lectura</h2>
+      <label for="med">Medidor</label>
+      <select id="med">${Object.entries(MEDIDORES).map(([k, [n, u]]) => `<option value="${k}">${esc(n)} (${u})${actuales[k] != null ? ` — último ${num(actuales[k], 1)}` : ""}</option>`).join("")}</select>
+      <label for="val">Valor</label><input id="val" type="number" inputmode="decimal" min="0" step="0.1">
+      <div id="avisoL"></div></div>`;
+  barra(`<div class="fila"><button class="secundario" type="button" id="bVolver" style="flex:0 0 96px;margin-top:0">Volver</button><button class="primario" type="button" id="bFirmar" style="margin-top:0">✍️ Firmar lectura</button></div>`);
+  $("#bVolver").onclick = () => mostrarPanel(p);
+  $("#bFirmar").onclick = async () => {
+    const valor = parseFloat($("#val").value); const medidor = $("#med").value;
+    if (!Number.isFinite(valor)) { $("#avisoL").innerHTML = `<div class="aviso error">Cargá el valor.</div>`; return; }
+    const r = await firmar("LECTURA", { item_id: p.item.id, medidor, valor }, estado,
+      `${MEDIDORES[medidor][0]}: ${num(valor, 1)} ${MEDIDORES[medidor][1]} en ${p.item.nombre}`);
+    if (!r) return;
+    if (!r.ok) {
+      $("#avisoL").innerHTML = `<div class="aviso error">${esc(mensaje(r))}${r.ultima != null ? ` (última: ${num(r.ultima, 1)})` : ""}</div>`;
+      return;
+    }
+    pantallaFirmado(r, "Lectura registrada", recargarPanel);
+  };
+}
+
+function pantallaService(p) {
+  const estado = {};
+  $("#titulo").textContent = `${p.item.codigo_qr} · Service`;
+  app.innerHTML = `
+    <div class="tarjeta"><h2>Registrar service realizado</h2>
+      <label for="prev">Preventivo</label>
+      <select id="prev">${p.preventivos.map((v) => `<option value="${esc(v.preventivo_id)}" data-medidor="${esc(v.medidor || "")}">${esc(v.titulo)}</option>`).join("")}</select>
+      <div id="grupoMed"><label for="valM">Lectura del medidor al hacer el service</label><input id="valM" type="number" inputmode="decimal" min="0" step="0.1"></div>
+      <label for="taller">Taller / quién lo hizo (opcional)</label><input id="taller" maxlength="200">
+      <label for="obsS">Observaciones (opcional)</label><textarea id="obsS"></textarea>
+      <div id="avisoS"></div></div>`;
+  const ajustar = () => {
+    const med = $("#prev").selectedOptions[0]?.dataset.medidor;
+    $("#grupoMed").classList.toggle("oculto", !med);
+    if (med) $("#grupoMed label").textContent = `${MEDIDORES[med][0]} al hacer el service (${MEDIDORES[med][1]})`;
+  };
+  $("#prev").onchange = ajustar; ajustar();
+  barra(`<div class="fila"><button class="secundario" type="button" id="bVolver" style="flex:0 0 96px;margin-top:0">Volver</button><button class="primario" type="button" id="bFirmar" style="margin-top:0">✍️ Firmar service</button></div>`);
+  $("#bVolver").onclick = () => mostrarPanel(p);
+  $("#bFirmar").onclick = async () => {
+    const opt = $("#prev").selectedOptions[0];
+    const valor = parseFloat($("#valM").value);
+    if (opt.dataset.medidor && !Number.isFinite(valor)) { $("#avisoS").innerHTML = `<div class="aviso error">${esc(MOTIVOS.FALTA_VALOR_MEDIDOR)}</div>`; return; }
+    const r = await firmar("PREVENTIVO", { item_id: p.item.id, preventivo_id: opt.value,
+      valor_medidor: opt.dataset.medidor ? valor : null, taller: $("#taller").value, observaciones: $("#obsS").value },
+      estado, `${opt.textContent} en ${p.item.nombre}`);
+    if (!r) return;
+    if (!r.ok) { $("#avisoS").innerHTML = `<div class="aviso error">${esc(mensaje(r))}</div>`; return; }
+    pantallaFirmado(r, "Service registrado", recargarPanel);
+  };
+}
+
+// ---------------------------------------------------------------- Arranque
+$("#btnEscanear").onclick = abrirEscaner;
+$("#btnSalir").onclick = async () => {
+  await api("/logout", { method: "POST" });
+  cerrarSesionLocal();
+  pantallaLogin();
+};
+try { sesion = JSON.parse(almacen.get("fs_sesion") || "null"); } catch { sesion = null; }
+if (sesion?.token) inicio(); else pantallaLogin();
+</script>
+</body>
+</html>

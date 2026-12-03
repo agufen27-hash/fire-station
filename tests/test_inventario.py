@@ -44,13 +44,16 @@ def test_escritura_bloqueada_sin_admin_y_sin_salir_a_la_red(rol, operador):
 def test_guardar_como_admin_llama_rpc_con_operador():
     cliente, session = _cliente({"ok": True, "item": _fila()})
     item = cliente.guardar(7, "admin", {"nombre": " Equipo ERA ", "categoria": "PROTECCION_RESPIRATORIA",
-                                        "ubicacion": "Pañol", "ignorado": "x"}, None)
+                                        "ubicacion_id": "u1", "cantidad": 2, "ubicacion": "texto libre",
+                                        "ignorado": "x"}, None)
     assert item.codigo_qr == "ERA-001" and item.categoria_legible.startswith("Protección")
     metodo, url = session.request.call_args.args
     assert metodo == "POST" and url.endswith("/rpc/rpc_inventario_guardar")
     cuerpo = session.request.call_args.kwargs["json"]
     assert cuerpo["p_operador_id"] == 7 and cuerpo["p_id"] is None
-    assert cuerpo["p_datos"] == {"nombre": "Equipo ERA", "categoria": "PROTECCION_RESPIRATORIA", "ubicacion": "Pañol"}
+    # La ubicación va por id (jerarquía); el texto legado lo deriva la base. Sin código = correlativo automático.
+    assert cuerpo["p_datos"] == {"nombre": "Equipo ERA", "categoria": "PROTECCION_RESPIRATORIA", "ubicacion_id": "u1",
+                                 "cantidad": 2}
 
 
 def test_rechazo_de_la_base_se_traduce():

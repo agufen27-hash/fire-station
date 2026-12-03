@@ -176,7 +176,7 @@ class DialogoEscanearQr(QDialog):
     def _aceptar_texto(self) -> None:
         codigo = normalizar_codigo(self.campo.text())
         if not codigo:
-            self._estado("Eso no parece un código de activo (letras, números y guiones; ej. FS-9A1B2C3D).", "error")
+            self._estado("Eso no parece un código de activo (letras, números, guiones y puntos; ej. A1-07 o DAF-C1.1).", "error")
             self.campo.selectAll()
             return
         self._aceptar(codigo)

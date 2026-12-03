@@ -94,7 +94,8 @@ class DialogoQrActivo(QDialog):
         layout.setSpacing(8)
 
         imagen = QLabel(self)
-        imagen.setPixmap(qr_pixmap(codigo, 300))
+        # La etiqueta grande lleva la URL de la página móvil si está configurada.
+        imagen.setPixmap(qr_pixmap(qr_service.contenido_qr(codigo, qr_service.url_base_movil()), 300))
         imagen.setAlignment(Qt.AlignmentFlag.AlignCenter)
         imagen.setStyleSheet("background: white; border-radius: 8px; padding: 8px;")
         layout.addWidget(imagen)

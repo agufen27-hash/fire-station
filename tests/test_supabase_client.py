@@ -54,7 +54,7 @@ def test_mapeo_y_telefono_duplicado_queda_sin_telefono():
     ])
     assert filas[0] == {"id": 1, "legajo": "59-027", "id_ruba": 10, "dni": None, "nombre_completo": "Perez1, Ana",
                         "jerarquia": None, "telefono_whatsapp": "5493585646300",
-                        "rol": "BOMBERO", "activo": True}
+                        "rol": "BOMBERO", "activo": True, "pin_hash": None}
     assert filas[1]["telefono_whatsapp"] is None and filas[1]["legajo"] is None and not filas[1]["activo"]
 
 
@@ -160,3 +160,25 @@ def test_subir_documentos_sube_nuevos_salta_iguales_y_borra_huerfanos(tmp_path):
     assert "_ruta_local" not in req.call_args_list[2].kwargs["json"][0]
     assert req.call_args_list[3].kwargs["json"] == {"prefixes": ["5/9_viejo.pdf"]}
     assert req.call_args_list[4].kwargs["params"] == {"id": "in.(9)"}
+
+
+def test_pin_hash_solo_si_es_hash():
+    from app.core.security import hash_pin
+
+    hashed = hash_pin("4821")
+    con_hash, legado = _persona(1, None), _persona(2, None)
+    con_hash.pin, legado.pin = hashed, "4821"
+    filas = SupabaseBridge.mapear_personal([con_hash, legado])
+    assert filas[0]["pin_hash"] == hashed
+    assert filas[1]["pin_hash"] is None          # un PIN en claro nunca sale de la PC
+
+
+def test_upsert_reintenta_sin_pin_hash_si_falta_la_columna():
+    session = requests.Session()
+    falta = mock.Mock(status_code=400, text='{"code":"PGRST204","message":"Could not find the pin_hash column"}')
+    ok = mock.Mock(status_code=201)
+    ok.raise_for_status.return_value = None
+    with mock.patch.object(session, "post", side_effect=[falta, ok]) as post:
+        assert _bridge(session).upsert_personal([{"id": 1, "pin_hash": "a$b"}]) == 1
+    assert post.call_count == 2
+    assert post.call_args.kwargs["json"] == [{"id": 1}]

@@ -27,6 +27,12 @@ def app():
     ("ERA-001", "ERA-001"),
     ("https://firestation.local/activo?qr=FS-9A1B2C3D", "FS-9A1B2C3D"),
     ("", None), (None, None), ("¡¡", None), ("ab", None),
+    # Jerarquía: vehículo del móvil (A1) e ítems correlativos (A1-07).
+    ("a1", "A1"), ("A1'07", "A1-07"),
+    # URL de la etiqueta para el celular (la pistola la tipea entera).
+    ("https://cuartel.github.io/fire-station/movil/?c=A1-07", "A1-07"),
+    ("HTTPS://CUARTEL.GITHUB.IO/FIRE-STATION/MOVIL/'C=A2", "A2"),
+    ("https://x.io/movil/?c=DEP", "DEP"),    # código de ubicación (igual que fs-movil)
 ])
 def test_normalizar_codigo(crudo, esperado):
     assert qr_service.normalizar_codigo(crudo) == esperado
@@ -157,3 +163,11 @@ def test_dialogo_escanear_normaliza_lo_tipeado(app):
     d2.campo.setText("??")
     d2._aceptar_texto()
     assert d2.codigo is None and "no parece un código" in d2.label_estado.text()
+
+
+def test_contenido_qr_con_y_sin_url_base():
+    assert qr_service.contenido_qr("A1-07") == "A1-07"
+    url = qr_service.contenido_qr("A1-07", "https://cuartel.github.io/fire-station/movil/")
+    assert url == "https://cuartel.github.io/fire-station/movil/?c=A1-07"
+    assert qr_service.normalizar_codigo(url) == "A1-07"
+    assert qr_service.contenido_qr("A1", "https://x.io/m/?v=2") == "https://x.io/m/?v=2&c=A1"

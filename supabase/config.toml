@@ -8,3 +8,7 @@ verify_jwt = false
 
 [functions.despachador-notificaciones]
 verify_jwt = false
+
+# API de la página web móvil (QR): la autenticación es legajo + PIN, no un JWT.
+[functions.fs-movil]
+verify_jwt = false

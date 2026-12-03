@@ -12,6 +12,13 @@ Supabase (vehículos, herramientas, equipos de protección respiratoria, EPP...)
     cada vez que cambia la sesión (chip 👤). El servicio y la base vuelven a
     verificar el rol (ver app/services/inventario_service.py).
 
+Jerarquía: Ubicación (Autobomba 1 · A1) › Sub-ubicación (Cajón N° 5) › ítem
+con numeración correlativa automática (A1-01, A1-02…). "🗂️ Ubicaciones" abre
+el árbol con su ABM (solo ADMIN). "🕓 Historial" muestra la auditoría
+inalterable (quién cambió qué y cuándo) y "📋 Controles" los controles de
+inventario hechos desde el celular, que NUNCA modifican el stock: dejan
+novedades para que el ADMIN las resuelva desde acá.
+
 Códigos QR: miniatura en la grilla, "🔳 Ver QR" (guardar / imprimir la
 etiqueta), "🏷️ Etiquetas QR" (PDF A4 con todos los ítems filtrados, para
 rotular) y "📋 Ficha y checklists" / "🔳 Escanear QR", que abren la ficha del
@@ -43,6 +50,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -58,6 +66,7 @@ from app.services.inventario_service import (
     ESTADOS,
     InventarioCliente,
     ItemInventario,
+    Jerarquia,
 )
 from app.services.supabase_client import SupabaseConfigError, cargar_credenciales
 from app.ui import theme
@@ -68,14 +77,12 @@ from app.workers.supabase_tarea import TareaSupabase
 
 INTERVALO_REFRESCO_MS = 2 * 60 * 1000
 COLUMNAS = ["Código QR", "Nombre", "Categoría", "Ubicación", "Estado", "Marca / Modelo", "N° de serie",
-            "Última modificación"]
-COL_CODIGO, COL_NOMBRE, COL_CATEGORIA, COL_UBICACION, COL_ESTADO, COL_MARCA, COL_SERIE, COL_MODIF = range(8)
+            "Última modificación", "Cant."]
+COL_CODIGO, COL_NOMBRE, COL_CATEGORIA, COL_UBICACION, COL_ESTADO, COL_MARCA, COL_SERIE, COL_MODIF, COL_CANTIDAD = range(9)
 ANCHO_MIN_ESTADO = 140
 TODOS = "__todos__"
 
 TONO_ESTADO = {ESTADO_OPERATIVO: "ok", ESTADO_EN_REPARACION: "alerta", ESTADO_FUERA_DE_SERVICIO: "error"}
-UBICACIONES_SUGERIDAS = ["Pañol", "Sala de máquinas", "Depósito", "Taller", "Guardia", "Oficina",
-                         "Sala de capacitación"]
 
 
 def es_admin(rol: Optional[str]) -> bool:
@@ -87,37 +94,42 @@ def es_admin(rol: Optional[str]) -> bool:
 # =============================================================================
 
 class DialogoItemInventario(QDialog):
-    def __init__(self, ubicaciones: List[str], item: Optional[ItemInventario] = None,
+    """Alta / edición de un ítem: ubicación y sub-ubicación de la jerarquía,
+    código correlativo automático (A1-23) y cantidad."""
+
+    def __init__(self, jerarquia: Jerarquia, item: Optional[ItemInventario] = None,
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self._jerarquia = jerarquia
         self._item = item
         self.setWindowTitle("Editar ítem del inventario" if item else "Nuevo ítem del inventario")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
 
-        titulo = QLabel(f"Editar: {item.nombre}" if item else "Alta de un activo del cuartel", self)
+        titulo = QLabel(f"Editar: {item.codigo_qr} · {item.nombre}" if item else "Alta de un activo del cuartel", self)
         titulo.setObjectName("tituloSeccion")
         layout.addWidget(titulo)
 
         form = QFormLayout()
         form.setSpacing(10)
+        self.combo_ubicacion = QComboBox(self)
+        for u in jerarquia.ubicaciones:
+            if u.activo:
+                self.combo_ubicacion.addItem(f"{'🚒' if u.es_movil else '📦'} {u.etiqueta}", u.id)
+        self.combo_sub = QComboBox(self)
         self.campo_codigo = QLineEdit(self)
         self.campo_codigo.setMaxLength(40)
-        self.campo_codigo.setPlaceholderText("Vacío = se genera solo (FS-XXXXXXXX)")
         self.campo_nombre = QLineEdit(self)
         self.campo_nombre.setMaxLength(120)
-        self.campo_nombre.setPlaceholderText("Ej. Equipo ERA MSA G1 N° 3")
+        self.campo_nombre.setPlaceholderText("Ej. Tijera de corte hidráulica")
         self.combo_categoria = QComboBox(self)
         for codigo, texto in CATEGORIAS.items():
             self.combo_categoria.addItem(texto, codigo)
-        self.combo_ubicacion = QComboBox(self)
-        self.combo_ubicacion.setEditable(True)
-        self.combo_ubicacion.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.combo_ubicacion.addItems(sorted({*ubicaciones, *UBICACIONES_SUGERIDAS}, key=str.lower))
-        self.combo_ubicacion.setCurrentIndex(-1)
-        self.combo_ubicacion.lineEdit().setPlaceholderText("Dónde está físicamente (pañol, móvil, taller…)")
+        self.campo_cantidad = QSpinBox(self)
+        self.campo_cantidad.setRange(1, 9999)
+        self.campo_cantidad.setToolTip("Unidades bajo este mismo número (ej. 10 vendas). El control las verifica juntas.")
         self.combo_estado = QComboBox(self)
         for codigo, texto in ESTADOS.items():
             self.combo_estado.addItem(texto, codigo)
@@ -125,16 +137,25 @@ class DialogoItemInventario(QDialog):
         self.campo_serie = QLineEdit(self)
         self.campo_observaciones = QPlainTextEdit(self)
         self.campo_observaciones.setFixedHeight(70)
+        self.check_conservar = QCheckBox("Conservar el código actual al mover (no renumerar)", self)
+        self.check_conservar.setVisible(False)
 
+        form.addRow(theme.etiqueta_requerida("Ubicación"), self.combo_ubicacion)
+        form.addRow("Sub-ubicación", self.combo_sub)
         form.addRow("Código QR", self.campo_codigo)
+        form.addRow("", self.check_conservar)
         form.addRow(theme.etiqueta_requerida("Nombre"), self.campo_nombre)
         form.addRow(theme.etiqueta_requerida("Categoría"), self.combo_categoria)
-        form.addRow(theme.etiqueta_requerida("Ubicación física"), self.combo_ubicacion)
+        form.addRow(theme.etiqueta_requerida("Cantidad"), self.campo_cantidad)
         form.addRow(theme.etiqueta_requerida("Estado"), self.combo_estado)
         form.addRow("Marca / Modelo", self.campo_marca)
         form.addRow("N° de serie", self.campo_serie)
         form.addRow("Observaciones", self.campo_observaciones)
         layout.addLayout(form)
+        self.label_ayuda = QLabel("", self)
+        self.label_ayuda.setObjectName("ayudaSeccion")
+        self.label_ayuda.setWordWrap(True)
+        layout.addWidget(self.label_ayuda)
 
         self.botones = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self)
@@ -143,37 +164,82 @@ class DialogoItemInventario(QDialog):
         self.botones.rejected.connect(self.reject)
         layout.addWidget(self.botones)
 
+        self.combo_ubicacion.currentIndexChanged.connect(self._cambio_ubicacion)
         if item is not None:
             self._precargar(item)
-        for senal in (self.campo_nombre.textChanged, self.combo_ubicacion.currentTextChanged):
-            senal.connect(self._validar)
+        self._cambio_ubicacion()
+        self.campo_nombre.textChanged.connect(self._validar)
+        self._validar()
+
+    def _ubicacion(self):
+        uid = self.combo_ubicacion.currentData()
+        return next((u for u in self._jerarquia.ubicaciones if u.id == uid), None)
+
+    def _cambio_ubicacion(self) -> None:
+        actual = self.combo_sub.currentData()
+        self.combo_sub.clear()
+        self.combo_sub.addItem("— (directo en la ubicación)", None)
+        for s in self._jerarquia.subs_de(self.combo_ubicacion.currentData()):
+            self.combo_sub.addItem(s.nombre, s.id)
+        self.combo_sub.setCurrentIndex(max(0, self.combo_sub.findData(actual)))
+        u = self._ubicacion()
+        prefijo = u.codigo if u else "A1"
+        proximo = f"{prefijo}-{(u.ultimo_correlativo if u else 0) + 1:02d}"
+        movido = self._item is not None and u is not None and u.id != self._item.ubicacion_id
+        self.check_conservar.setVisible(movido)
+        if self._item is None:
+            self.campo_codigo.setPlaceholderText(f"Automático: {proximo}")
+            self.label_ayuda.setText(f"El código se asigna solo ({proximo}); escribilo solo si el ítem ya tiene una "
+                                     "etiqueta pegada con otro código.")
+        elif movido:
+            self.label_ayuda.setText(f"Al moverlo a {u.etiqueta} toma el próximo número ({proximo}) y hay que "
+                                     "reimprimir la etiqueta, salvo que marques «Conservar el código».")
+        else:
+            self.label_ayuda.setText("")
         self._validar()
 
     def _precargar(self, item: ItemInventario) -> None:
+        self.combo_ubicacion.setCurrentIndex(max(0, self.combo_ubicacion.findData(item.ubicacion_id)))
+        self._cambio_ubicacion()
+        self.combo_sub.setCurrentIndex(max(0, self.combo_sub.findData(item.sububicacion_id)))
         self.campo_codigo.setText(item.codigo_qr)
+        self.campo_codigo.setReadOnly(True)
+        self.campo_codigo.setToolTip("El código no se edita: identifica la etiqueta pegada en el ítem.")
         self.campo_nombre.setText(item.nombre)
         self.combo_categoria.setCurrentIndex(max(0, self.combo_categoria.findData(item.categoria)))
-        self.combo_ubicacion.setCurrentText(item.ubicacion)
+        self.campo_cantidad.setValue(max(1, item.cantidad))
         self.combo_estado.setCurrentIndex(max(0, self.combo_estado.findData(item.estado)))
         self.campo_marca.setText(item.marca_modelo or "")
         self.campo_serie.setText(item.numero_serie or "")
         self.campo_observaciones.setPlainText(item.observaciones or "")
+        if item.es_vehiculo_de_movil:
+            # El vehículo de un móvil ES la ubicación: no se mueve ni cambia de categoría.
+            for w in (self.combo_ubicacion, self.combo_sub, self.combo_categoria, self.campo_cantidad):
+                w.setEnabled(False)
 
     def _validar(self) -> None:
         self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(
-            bool(self.campo_nombre.text().strip()) and bool(self.combo_ubicacion.currentText().strip()))
+            bool(self.campo_nombre.text().strip()) and self.combo_ubicacion.currentData() is not None)
 
     def datos(self) -> dict:
-        return {
-            "codigo_qr": self.campo_codigo.text().strip().upper(),
+        datos = {
             "nombre": self.campo_nombre.text().strip(),
             "categoria": self.combo_categoria.currentData(),
-            "ubicacion": self.combo_ubicacion.currentText().strip(),
+            "ubicacion_id": self.combo_ubicacion.currentData(),
+            "sububicacion_id": self.combo_sub.currentData() or "",
+            "cantidad": self.campo_cantidad.value(),
             "estado": self.combo_estado.currentData(),
             "marca_modelo": self.campo_marca.text().strip(),
             "numero_serie": self.campo_serie.text().strip(),
             "observaciones": self.campo_observaciones.toPlainText().strip(),
         }
+        if self._item is None:
+            codigo = self.campo_codigo.text().strip().upper()
+            if codigo:
+                datos["codigo_qr"] = codigo
+        elif not self.check_conservar.isHidden() and self.check_conservar.isChecked():
+            datos["conservar_codigo"] = True
+        return datos
 
 
 # =============================================================================
@@ -190,6 +256,7 @@ class PaginaInventario(QWidget):
         super().__init__(parent)
         self._cliente_factory = cliente_factory
         self._items: List[ItemInventario] = []
+        self._jerarquia: Jerarquia = Jerarquia([], [], [])
         self._tareas: Set[TareaSupabase] = set()
         self._cargando = False
         self._operador_id: Optional[int] = None
@@ -302,6 +369,18 @@ class PaginaInventario(QWidget):
         self.boton_baja = QPushButton("⛔ Dar de baja", contenido)
         self.boton_baja.setObjectName("botonLimpiar")
         self.boton_baja.clicked.connect(self._dar_de_baja)
+        self.boton_ubicaciones = QPushButton("🗂️ Ubicaciones", contenido)
+        self.boton_ubicaciones.setObjectName("botonLimpiar")
+        self.boton_ubicaciones.setToolTip("Ubicaciones y sub-ubicaciones (móviles, cajones, bolsos…)")
+        self.boton_ubicaciones.clicked.connect(self._abrir_ubicaciones)
+        self.boton_auditoria = QPushButton("🕓 Historial", contenido)
+        self.boton_auditoria.setObjectName("botonLimpiar")
+        self.boton_auditoria.setToolTip("Auditoría inalterable de cambios (del ítem seleccionado o de todo)")
+        self.boton_auditoria.clicked.connect(self._abrir_auditoria)
+        self.boton_controles = QPushButton("📋 Controles", contenido)
+        self.boton_controles.setObjectName("botonLimpiar")
+        self.boton_controles.setToolTip("Controles de inventario hechos desde el celular y sus novedades")
+        self.boton_controles.clicked.connect(self._abrir_controles)
         self.label_solo_lectura = QLabel(
             "🔒 Modo consulta. Para dar de alta, editar o dar de baja, identificate como Administrador "
             "(chip 👤 de la barra superior).", contenido)
@@ -333,7 +412,8 @@ class PaginaInventario(QWidget):
         self.boton_escanear.setObjectName("botonHerramienta")
         self.boton_escanear.setToolTip("Pistola lectora, código a mano o cámara (Ctrl+K)")
         self.boton_escanear.clicked.connect(self.escaneo_solicitado.emit)
-        for boton in (self.boton_ficha, self.boton_qr, self.boton_etiquetas):
+        for boton in (self.boton_ficha, self.boton_qr, self.boton_etiquetas, self.boton_ubicaciones,
+                      self.boton_auditoria, self.boton_controles):
             boton.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(boton)
         acciones.addStretch(1)
@@ -444,15 +524,29 @@ class PaginaInventario(QWidget):
         self.boton_refrescar.setEnabled(False)
         self._set_chip("☁️ Sincronizando…", "neutro")
         incluir_bajas = self.check_bajas.isChecked()
-        self._ejecutar(lambda: self._cliente_factory().listar(incluir_bajas), self._al_cargar, self._al_fallar_carga)
+
+        def cargar():
+            cliente = self._cliente_factory()
+            if hasattr(cliente, "jerarquia"):
+                return cliente.jerarquia(incluir_bajas)
+            return cliente.listar(incluir_bajas)
+
+        self._ejecutar(cargar, self._al_cargar, self._al_fallar_carga)
 
     def _configurar_conexion(self) -> None:
         if DialogoCredencialesSupabase(self).exec() == QDialog.DialogCode.Accepted:
             self.refrescar()
 
-    def _al_cargar(self, items: List[ItemInventario]) -> None:
+    def _al_cargar(self, datos) -> None:
+        """`datos`: Jerarquia (ubicaciones + sub-ubicaciones + ítems) o una lista de ítems."""
         self._cargando = False
         self.boton_refrescar.setEnabled(True)
+        if isinstance(datos, Jerarquia):
+            self._jerarquia = datos
+            items = datos.items
+        else:
+            items = list(datos)
+            self._jerarquia = Jerarquia(self._jerarquia.ubicaciones, self._jerarquia.sububicaciones, items)
         self._items = items
         self._actualizar_kpis()
         self._actualizar_combo_ubicaciones()
@@ -490,16 +584,28 @@ class PaginaInventario(QWidget):
                                 (self.tarjeta_fuera, ESTADO_FUERA_DE_SERVICIO)):
             tarjeta.set_valor(str(sum(1 for i in activos if i.estado == estado)))
 
-    def ubicaciones(self) -> List[str]:
-        return sorted({i.ubicacion for i in self._items if i.ubicacion}, key=str.lower)
+    def ubicaciones(self) -> List[tuple]:
+        """(clave, texto) para el filtro: por ubicación de la jerarquía, o por el
+        texto legado si un ítem todavía no la tiene."""
+        vistas, opciones = set(), []
+        for u in self._jerarquia.ubicaciones:
+            if u.activo:
+                opciones.append((u.id, u.etiqueta))
+                vistas.add(u.id)
+        for i in self._items:
+            clave = _clave_ubicacion(i)
+            if clave and clave not in vistas:
+                vistas.add(clave)
+                opciones.append((clave, i.ubicacion))
+        return opciones
 
     def _actualizar_combo_ubicaciones(self) -> None:
         actual = self.combo_ubicacion.currentData()
         self.combo_ubicacion.blockSignals(True)
         self.combo_ubicacion.clear()
         self.combo_ubicacion.addItem("Todas las ubicaciones", TODOS)
-        for ubicacion in self.ubicaciones():
-            self.combo_ubicacion.addItem(ubicacion, ubicacion)
+        for clave, texto in self.ubicaciones():
+            self.combo_ubicacion.addItem(texto, clave)
         self.combo_ubicacion.setCurrentIndex(max(0, self.combo_ubicacion.findData(actual)))
         self.combo_ubicacion.blockSignals(False)
 
@@ -517,7 +623,7 @@ class PaginaInventario(QWidget):
         def coincide(i: ItemInventario) -> bool:
             if estado not in (None, TODOS) and i.estado != estado:
                 return False
-            if ubicacion not in (None, TODOS) and i.ubicacion != ubicacion:
+            if ubicacion not in (None, TODOS) and _clave_ubicacion(i) != ubicacion:
                 return False
             if categoria not in (None, TODOS) and i.categoria != categoria:
                 return False
@@ -547,7 +653,7 @@ class PaginaInventario(QWidget):
             modificacion = formatear_fecha_hora(i.updated_at) + (f" · {i.modificado_por}" if i.modificado_por else "")
             for columna, texto in ((COL_CATEGORIA, i.categoria_legible), (COL_UBICACION, i.ubicacion),
                                    (COL_MARCA, i.marca_modelo or "—"), (COL_SERIE, i.numero_serie or "—"),
-                                   (COL_MODIF, modificacion)):
+                                   (COL_MODIF, modificacion), (COL_CANTIDAD, str(i.cantidad))):
                 self.tabla.setItem(fila, columna, QTableWidgetItem(texto))
             self.tabla.setCellWidget(fila, COL_ESTADO, self._celda_estado(i))
         self.tabla.resizeColumnsToContents()
@@ -607,7 +713,9 @@ class PaginaInventario(QWidget):
         self.boton_qr.setEnabled(item is not None)
         self.boton_etiquetas.setEnabled(any(i.activo for i in self.items_visibles()))
         self.boton_editar.setEnabled(editable)
-        self.boton_baja.setEnabled(editable)
+        self.boton_baja.setEnabled(editable and not item.es_vehiculo_de_movil)
+        self.boton_baja.setToolTip("El vehículo de un móvil se da de baja junto con su ubicación (🗂️ Ubicaciones)."
+                                   if item is not None and item.es_vehiculo_de_movil else "")
         self.boton_nuevo.setEnabled(self.puede_editar and not self._sin_credenciales)
 
     # -- Gestión (solo ADMIN) -------------------------------------------------------
@@ -624,7 +732,12 @@ class PaginaInventario(QWidget):
     def _nuevo(self) -> None:
         if not self._exigir_admin():
             return
-        dialogo = DialogoItemInventario(self.ubicaciones(), None, self)
+        if not any(u.activo for u in self._jerarquia.ubicaciones):
+            QMessageBox.information(self, "Primero, las ubicaciones",
+                                    "Creá al menos una ubicación (ej. Autobomba 1 · A1, o Pañol · DEP) desde "
+                                    "\"🗂️ Ubicaciones\": los ítems se numeran según su ubicación.")
+            return
+        dialogo = DialogoItemInventario(self._jerarquia, None, self)
         if dialogo.exec() == QDialog.DialogCode.Accepted:
             self._guardar(dialogo.datos(), None)
 
@@ -632,7 +745,7 @@ class PaginaInventario(QWidget):
         item = self.item_seleccionado()
         if item is None or not item.activo or not self.puede_editar:
             return
-        dialogo = DialogoItemInventario(self.ubicaciones(), item, self)
+        dialogo = DialogoItemInventario(self._jerarquia, item, self)
         if dialogo.exec() == QDialog.DialogCode.Accepted:
             self._guardar(dialogo.datos(), item.id)
 
@@ -661,6 +774,37 @@ class PaginaInventario(QWidget):
             lambda msg: self._al_fallar("No se pudo dar de baja", msg),
         )
 
+    # -- Jerarquía, auditoría y controles -------------------------------------------
+
+    def _abrir_ubicaciones(self) -> None:
+        from app.ui.inventario_jerarquia import DialogoUbicaciones
+
+        dialogo = DialogoUbicaciones(self._jerarquia, self._operador_id, self._rol, self.puede_editar,
+                                     self._cliente_factory, self)
+        dialogo.exec()
+        if dialogo.cambio:
+            self.refrescar()
+
+    def _abrir_auditoria(self) -> None:
+        from app.ui.inventario_jerarquia import DialogoAuditoria
+
+        item = self.item_seleccionado()
+        registro = item.id if item else None
+        titulo = f"Historial de {item.codigo_qr} · {item.nombre}" if item else "Historial del inventario"
+        self._ejecutar(lambda: self._cliente_factory().auditoria(registro),
+                       lambda eventos: DialogoAuditoria(eventos, titulo, self).exec(),
+                       lambda msg: self._al_fallar("No se pudo leer el historial", msg))
+
+    def _abrir_controles(self) -> None:
+        from app.ui.inventario_jerarquia import DialogoControles
+
+        def cargar():
+            c = self._cliente_factory()
+            return c.estado_controles(), c.novedades(), c.controles()
+
+        self._ejecutar(cargar, lambda d: DialogoControles(*d, cliente_factory=self._cliente_factory, parent=self).exec(),
+                       lambda msg: self._al_fallar("No se pudieron leer los controles", msg))
+
     # -- QR -------------------------------------------------------------------------
 
     def _pedir_ficha(self) -> None:
@@ -685,6 +829,10 @@ class PaginaInventario(QWidget):
     def _al_fallar(self, titulo: str, mensaje: str) -> None:
         self._actualizar_botones()
         QMessageBox.warning(self, titulo, mensaje)
+
+
+def _clave_ubicacion(item: ItemInventario) -> Optional[str]:
+    return item.ubicacion_id or item.ubicacion or None
 
 
 def theme_color(token: str):

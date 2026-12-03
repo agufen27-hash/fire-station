@@ -17,7 +17,9 @@ El flujo pantalla por pantalla vive en `app/services/ruba_automation.py`
 No se inventan datos: si falta algo que RUBA exige, la sincronización falla
 con un error claro (`estado_ruba = 'ERROR'`, detalle en `ruba_error_log`). La
 única excepción es el denunciante, que tiene un valor por defecto explícito
-(pedido del requerimiento) cuando el formulario de guardia no cargó uno.
+(pedido del requerimiento) cuando el formulario de guardia no cargó uno; y si
+tampoco hay valor por defecto, el parte se carga igual con esos campos en
+blanco y una advertencia (en RUBA no son obligatorios): nunca frena la cola.
 """
 
 from __future__ import annotations
@@ -46,24 +48,37 @@ CAMPOS_DENUNCIANTE = (
 )
 
 
-def _completar_denunciante(payload: Dict[str, Any]) -> None:
+def _completar_denunciante(payload: Dict[str, Any]) -> Optional[str]:
     """Denunciante por defecto (pedido explícito del requerimiento: es la
     única identidad que se rellena sola) desde data/seed_bomberos.json --
-    fuera del repo. Sin semilla no se inventa nada: RUBA es un registro
-    oficial y el parte tiene que traer su denunciante."""
-    general = payload["editar_general"]
-    faltantes = [clave for _, clave in CAMPOS_DENUNCIANTE if not general.get(clave)]
-    if faltantes:
+    fuera del repo. Sin semilla no se inventa nada, pero tampoco se frena la
+    cola: en RUBA ningún dato del solicitante es obligatorio
+    (ruba_automation deja en blanco los vacíos). Devuelve una advertencia si
+    el parte se carga con el denunciante incompleto, o None."""
+    general = payload.get("editar_general")
+    if not isinstance(general, dict):
+        general = payload["editar_general"] = {}
+    faltantes = [clave for _, clave in CAMPOS_DENUNCIANTE if not str(general.get(clave) or "").strip()]
+    if not faltantes:
+        return None
+    try:
         por_defecto = denunciante_por_defecto()
-        if por_defecto is None:
-            raise ValueError(
-                "El parte no tiene denunciante completo y no hay uno por defecto configurado "
-                f"({', '.join(faltantes)}). Cargalo en el formulario o definí "
-                "'denunciante_por_defecto' en data/seed_bomberos.json."
-            )
+    except Exception:  # noqa: BLE001 - una semilla rota no debe bloquear la cola
+        log.exception("RUBA: no se pudo leer el denunciante por defecto de la semilla")
+        por_defecto = None
+    if por_defecto:
         for campo, clave in CAMPOS_DENUNCIANTE:
-            if not general.get(clave):
-                general[clave] = por_defecto[campo]
+            if not str(general.get(clave) or "").strip():
+                general[clave] = (por_defecto.get(campo) or "").strip() or None
+    sin_dato = [clave for _, clave in CAMPOS_DENUNCIANTE if not str(general.get(clave) or "").strip()]
+    if not sin_dato:
+        return None
+    aviso = (
+        "Faltan datos del solicitante/denunciante (" + ", ".join(sin_dato) + "): se cargan en blanco en RUBA. "
+        "Completalos a mano o definí 'denunciante_por_defecto' en data/seed_bomberos.json."
+    )
+    log.warning("RUBA: %s", aviso)
+    return aviso
     # El seguro NO se completa acá: si el parte no tiene, "Datos del Seguro"
     # queda en blanco en RUBA (ruba_automation._cargar_seguro).
 
@@ -110,10 +125,11 @@ def preparar_payload(incidente_id: int) -> Dict[str, Any]:
         if incidente.en_curso:
             raise ValueError("El servicio sigue EN CURSO: cerralo (con los horarios de regreso) antes de cargarlo a RUBA.")
     payload = payload_desde_incidente(incidente_id)
-    _completar_denunciante(payload)
+    aviso_denunciante = _completar_denunciante(payload)
     errores = validar_payload(payload)
     if errores:
         raise ValueError("El incidente no está listo para RUBA: " + " ".join(errores))
+    payload["advertencias_previas"] = [aviso_denunciante] if aviso_denunciante else []
     return payload
 
 
@@ -185,7 +201,7 @@ def sincronizar_incidente(
     return {
         "ruba_id_remoto": resultado.ruba_id_remoto,
         "url_final": resultado.url_final,
-        "advertencias": resultado.advertencias,
+        "advertencias": list(payload.get("advertencias_previas") or []) + list(resultado.advertencias or []),
         "ruba_id_descartado": resultado.ruba_id_descartado,
         "aviso_recreado": resultado.aviso_recreado,
     }

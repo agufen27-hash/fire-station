@@ -14,6 +14,13 @@ Página "Mantenimiento" del escritorio: checklists preventivos por cadencia.
     identificado (chip 👤); sin operador no se puede registrar.
   * "Historial" (supervisión: quién revisó qué y cuándo, con el detalle) y
     "Plantillas" (las tareas; alta / edición / desactivación solo ADMIN).
+  * Semáforo 🟢🟡🔴 por días desde la última revisión (umbrales editables por
+    un ADMIN en "🚦 Semáforos"; de fábrica SEMANAL 🟡 5-7 / 🔴 > 7 y MENSUAL
+    🟡 25-29 / 🔴 >= 30).
+  * Ficha del activo (QR): además de los checklists, los PREVENTIVOS por
+    odómetro / horas de bomba con su lectura y "Registrar service", y para un
+    cilindro ERA la recarga (app/ui/era_view.py). "🫁 Cilindros ERA" abre el
+    listado completo.
 
 Si falla la conexión al registrar, el formulario queda abierto con todo lo
 cargado para reintentar. Toda llamada a la nube corre en un TareaSupabase.
@@ -21,6 +28,7 @@ cargado para reintentar. Toda llamada a la nube corre en un TareaSupabase.
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from PySide6.QtCore import QTimer, Qt
@@ -32,6 +40,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -71,16 +80,24 @@ from app.services.mantenimiento_service import (
     TONO_ESTADO_GENERAL,
     TONO_ESTADO_TAREA,
     TONO_RESULTADO,
+    MEDIDORES,
+    SEMAFOROS,
+    TONO_SEMAFORO,
+    UNIDAD_MEDIDOR,
     VENCIDA,
     EstadoItem,
     FichaActivo,
+    Frecuencia,
+    LecturaMedidor,
     MantenimientoCliente,
+    PreventivoItem,
     RegistroHistorial,
     ResultadoChecklist,
     TareaItem,
     TareaPlantilla,
     prever_estado_general,
     resultado_checklist,
+    semaforo_de_estado,
     validar_respuestas,
 )
 from app.services.supabase_client import SupabaseConfigError, cargar_credenciales
@@ -708,12 +725,18 @@ class DialogoFichaActivo(QDialog, _ConTareas):
     para completar la revisión en el momento (la más urgente, resaltada)."""
 
     def __init__(self, ficha: FichaActivo, cliente_factory: Callable[[], MantenimientoCliente],
-                 operador_id: Optional[int], operador_nombre: str, parent: Optional[QWidget] = None) -> None:
+                 operador_id: Optional[int], operador_nombre: str, parent: Optional[QWidget] = None,
+                 rol: Optional[str] = None,
+                 cargar_extras: Optional[Callable[[Any], Dict[str, Any]]] = None) -> None:
         super().__init__(parent)
         self._init_tareas()
         self._cliente_factory = cliente_factory
         self._operador_id = operador_id
         self._operador_nombre = operador_nombre
+        self._rol = rol
+        # (item) -> {"preventivos": [...], "lecturas": [...], "cilindro": Cilindro | None}
+        self._cargar_extras = cargar_extras
+        self.extras: Dict[str, Any] = {}
         self.hubo_cambios = False
         self.setWindowTitle(f"Ficha del activo · {ficha.item.codigo_qr}")
         self.setMinimumWidth(720)
@@ -795,6 +818,16 @@ class DialogoFichaActivo(QDialog, _ConTareas):
             aviso.setObjectName("ayudaSeccion")
             layout.addWidget(aviso)
 
+        # Preventivos (km / horas) y cilindro ERA: se cargan aparte, sin demorar la ficha.
+        self.marco_extras = QWidget(contenido)
+        self._layout_extras = QVBoxLayout(self.marco_extras)
+        self._layout_extras.setContentsMargins(0, 0, 0, 0)
+        self._layout_extras.setSpacing(8)
+        layout.addWidget(self.marco_extras)
+        if self._cargar_extras is not None:
+            cargar = self._cargar_extras
+            self._ejecutar(lambda: cargar(item), self.mostrar_extras, lambda _msg: None)
+
         botones = QHBoxLayout()
         historial = QPushButton("📜 Historial", contenido)
         historial.setObjectName("botonLimpiar")
@@ -824,9 +857,13 @@ class DialogoFichaActivo(QDialog, _ConTareas):
             texto.setObjectName("ayudaSeccion")
             fila.addWidget(texto, 1)
             return marco
-        fila.addWidget(_crear_chip(ESTADOS_TAREA[resumen.estado].upper(), TONO_ESTADO_TAREA[resumen.estado], marco))
-        texto = QLabel(f"{resumen.total} tarea(s) · última {formatear_fecha_hora(resumen.ultima_revision)} · "
-                       f"vence {formatear_fecha_hora(resumen.proximo_vencimiento)}", marco)
+        semaforo = semaforo_cadencia(ficha.tareas, frecuencia, resumen.estado)
+        fila.addWidget(_crear_chip(f"{SEMAFOROS[semaforo]} {ESTADOS_TAREA[resumen.estado].upper()}",
+                                   TONO_ESTADO_TAREA[resumen.estado], marco))
+        dias = dias_cadencia(ficha.tareas, frecuencia)
+        texto = QLabel(f"{resumen.total} tarea(s) · última {formatear_fecha_hora(resumen.ultima_revision)}"
+                       + (f" (hace {dias} día{'s' if dias != 1 else ''})" if dias is not None else "")
+                       + f" · vence {formatear_fecha_hora(resumen.proximo_vencimiento)}", marco)
         texto.setObjectName("ayudaSeccion")
         texto.setWordWrap(True)
         fila.addWidget(texto, 1)
@@ -861,9 +898,371 @@ class DialogoFichaActivo(QDialog, _ConTareas):
         if r.cambio_estado:
             QMessageBox.warning(self, "Cambio de estado", f"«{item.nombre}» quedó "
                                 f"{ESTADOS_INVENTARIO.get(r.estado_item, r.estado_item).upper()}.")
+        self.recargar_ficha()
+
+    def recargar_ficha(self) -> None:
         codigo = self.ficha.item.codigo_qr
         self._ejecutar(lambda: self._cliente_factory().ficha_por_codigo(codigo), self._mostrar,
                        lambda msg: QMessageBox.warning(self, "No se pudo actualizar la ficha", msg))
+
+    # -- Preventivos y ERA -------------------------------------------------------------
+
+    def mostrar_extras(self, extras: Dict[str, Any]) -> None:
+        self.extras = extras or {}
+        while self._layout_extras.count():
+            w = self._layout_extras.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        cilindro = self.extras.get("cilindro")
+        if cilindro is not None:
+            self._layout_extras.addWidget(self._bloque_era(cilindro))
+        preventivos: List[PreventivoItem] = self.extras.get("preventivos") or []
+        lecturas: List[LecturaMedidor] = self.extras.get("lecturas") or []
+        if preventivos or lecturas:
+            self._layout_extras.addWidget(self._bloque_preventivos(preventivos, lecturas))
+
+    def _bloque_era(self, cilindro) -> QWidget:
+        from app.services.era_service import ESTADOS_PRUEBA, TONO_PRUEBA
+
+        marco = QFrame(self.marco_extras)
+        marco.setObjectName("seccionFormulario")
+        layout = QVBoxLayout(marco)
+        layout.setContentsMargins(12, 8, 12, 8)
+        sub = QLabel("CILINDRO ERA", marco)
+        sub.setObjectName("subtituloBloque")
+        layout.addWidget(sub)
+        fila = QHBoxLayout()
+        fila.addWidget(_crear_chip(f"PH {ESTADOS_PRUEBA.get(cilindro.estado_prueba, '').upper()}",
+                                   TONO_PRUEBA.get(cilindro.estado_prueba, "neutro"), marco))
+        if cilindro.ultima_recarga:
+            ultima = f"última recarga {formatear_fecha_hora(cilindro.ultima_recarga)}"
+            if cilindro.ultimo_porcentaje is not None:
+                ultima += f" ({cilindro.ultimo_porcentaje:.0f} %)"
+        else:
+            ultima = "sin recargas registradas"
+        texto = QLabel(f"Serie {cilindro.numero_serie} · nominal {cilindro.nominal_legible} · {ultima}", marco)
+        texto.setObjectName("ayudaSeccion")
+        texto.setWordWrap(True)
+        fila.addWidget(texto, 1)
+        self.boton_recarga = QPushButton("⛽ Registrar recarga", marco)
+        self.boton_recarga.setObjectName("botonPrimarioRojo")
+        self.boton_recarga.setEnabled(self._operador_id is not None and cilindro.bloqueo_recarga is None)
+        self.boton_recarga.setToolTip(cilindro.bloqueo_recarga or "")
+        self.boton_recarga.clicked.connect(lambda: self.registrar_recarga(cilindro))
+        fila.addWidget(self.boton_recarga)
+        layout.addLayout(fila)
+        if cilindro.bloqueo_recarga:
+            aviso = QLabel(f"⛔ {cilindro.bloqueo_recarga}", marco)
+            aviso.setObjectName("ayudaSeccion")
+            aviso.setWordWrap(True)
+            layout.addWidget(aviso)
+        return marco
+
+    def registrar_recarga(self, cilindro) -> None:
+        from app.services.era_service import EraCliente
+        from app.ui.era_view import DialogoRecargaEra, informar_recarga
+
+        operador = self._operador_id
+        if operador is None:
+            return
+        dialogo = DialogoRecargaEra(
+            cilindro, self._operador_nombre or f"operador {operador}",
+            lambda ini, fin, comp, obs: EraCliente().registrar_recarga(operador, cilindro.item_id, ini, fin, comp, obs,
+                                                                       cilindro=cilindro),
+            self)
+        if dialogo.exec() == QDialog.DialogCode.Accepted and dialogo.resultado is not None:
+            self.hubo_cambios = True
+            informar_recarga(self, cilindro, dialogo.resultado)
+            self.recargar_ficha()
+
+    def _bloque_preventivos(self, preventivos: List[PreventivoItem], lecturas: List[LecturaMedidor]) -> QWidget:
+        marco = QFrame(self.marco_extras)
+        marco.setObjectName("seccionFormulario")
+        layout = QVBoxLayout(marco)
+        layout.setContentsMargins(12, 8, 12, 8)
+        cabecera = QHBoxLayout()
+        sub = QLabel("PREVENTIVOS (KM / HORAS)", marco)
+        sub.setObjectName("subtituloBloque")
+        cabecera.addWidget(sub)
+        cabecera.addStretch(1)
+        texto_lecturas = " · ".join(
+            f"{MEDIDORES.get(lec.medidor, lec.medidor)}: {_num_medidor(lec.valor)} {UNIDAD_MEDIDOR.get(lec.medidor, '')}"
+            for lec in lecturas) or "Sin lecturas de medidores"
+        label = QLabel(texto_lecturas, marco)
+        label.setObjectName("ayudaSeccion")
+        cabecera.addWidget(label)
+        self.boton_lectura = QPushButton("📟 Registrar lectura", marco)
+        self.boton_lectura.setObjectName("botonLimpiar")
+        self.boton_lectura.setEnabled(self._operador_id is not None)
+        self.boton_lectura.clicked.connect(lambda: self.registrar_lectura(lecturas))
+        cabecera.addWidget(self.boton_lectura)
+        layout.addLayout(cabecera)
+        self.botones_service: Dict[str, QPushButton] = {}
+        for p in preventivos:
+            fila = QHBoxLayout()
+            fila.addWidget(_crear_chip(f"{SEMAFOROS.get(p.semaforo, '')} {ESTADOS_TAREA.get(p.estado, p.estado).upper()}",
+                                       TONO_SEMAFORO.get(p.semaforo, "neutro"), marco))
+            ultimo = ""
+            if p.ultima_fecha:
+                ultimo = f" · último: {formatear_fecha_hora(p.ultima_fecha)}"
+                if p.ultimo_responsable:
+                    ultimo += f" por {p.ultimo_responsable}"
+            texto = QLabel(f"<b>{escape(p.titulo)}</b>{' · CRÍTICO' if p.critica else ''} — "
+                           f"{p.describir_intervalo()}<br>{p.describir_vencimiento()}{escape(ultimo)}", marco)
+            texto.setObjectName("ayudaSeccion")
+            texto.setWordWrap(True)
+            fila.addWidget(texto, 1)
+            boton = QPushButton("🔧 Registrar service", marco)
+            boton.setObjectName("botonPrimarioRojo" if p.estado == VENCIDA else "botonLimpiar")
+            boton.setEnabled(self._operador_id is not None)
+            boton.clicked.connect(lambda _=False, pr=p: self.registrar_service(pr, lecturas))
+            self.botones_service[p.preventivo_id] = boton
+            fila.addWidget(boton)
+            layout.addLayout(fila)
+        return marco
+
+    def registrar_lectura(self, lecturas: List[LecturaMedidor]) -> None:
+        operador, rol, item_id = self._operador_id, self._rol, self.ficha.item.id
+        if operador is None:
+            return
+        dialogo = DialogoLecturaMedidor(lecturas, es_admin(rol), self)
+        if dialogo.exec() != QDialog.DialogCode.Accepted:
+            return
+        medidor, valor, correccion, motivo = dialogo.datos()
+        self._ejecutar(lambda: self._cliente_factory().registrar_lectura(operador, item_id, medidor, valor,
+                                                                         correccion, motivo, rol),
+                       self._al_firmar_extra,
+                       lambda msg: QMessageBox.warning(self, "No se pudo registrar la lectura", msg))
+
+    def registrar_service(self, preventivo: PreventivoItem, lecturas: List[LecturaMedidor]) -> None:
+        operador, item_id = self._operador_id, self.ficha.item.id
+        if operador is None:
+            return
+        actual = next((lec.valor for lec in lecturas if lec.medidor == preventivo.medidor), None)
+        dialogo = DialogoServicePreventivo(preventivo, actual, self._operador_nombre, self)
+        if dialogo.exec() != QDialog.DialogCode.Accepted:
+            return
+        valor, taller, obs = dialogo.datos()
+        self._ejecutar(lambda: self._cliente_factory().ejecutar_preventivo(operador, preventivo.preventivo_id,
+                                                                           item_id, valor, taller, obs),
+                       self._al_firmar_extra,
+                       lambda msg: QMessageBox.warning(self, "No se pudo registrar el service", msg))
+
+    def _al_firmar_extra(self, r) -> None:
+        self.hubo_cambios = True
+        if getattr(r, "encolado", False):
+            from app.ui.estado_nube import texto_encolado
+
+            QMessageBox.information(self, "Guardado sin conexión", texto_encolado("el registro"))
+            return
+        if getattr(r, "huella", None):
+            QMessageBox.information(self, "Registro firmado",
+                                    f"Registro firmado e inalterable.\n\nHuella: {r.huella[:16]}…")
+        self.recargar_ficha()
+
+
+def _num_medidor(valor: Optional[float]) -> str:
+    if valor is None:
+        return "—"
+    texto = f"{valor:,.1f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return texto[:-2] if texto.endswith(",0") else texto
+
+
+def semaforo_cadencia(tareas: List[TareaItem], frecuencia: str, estado_resumen: str) -> str:
+    """Peor semáforo de las tareas de la cadencia (o el del estado del resumen)."""
+    orden = {"VERDE": 0, "AMARILLO": 1, "ROJO": 2}
+    propios = [t.semaforo for t in tareas if t.frecuencia == frecuencia and t.semaforo]
+    return max(propios, key=lambda s: orden.get(s, 0)) if propios else semaforo_de_estado(estado_resumen)
+
+
+def dias_cadencia(tareas: List[TareaItem], frecuencia: str) -> Optional[int]:
+    dias = [t.dias_transcurridos for t in tareas if t.frecuencia == frecuencia and t.dias_transcurridos is not None
+            and t.ultima_fecha is not None]
+    return max(dias) if dias else None
+
+
+class DialogoLecturaMedidor(QDialog):
+    """Lectura de odómetro / horas de bomba / horas de motor (no puede bajar
+    salvo corrección de un ADMIN con motivo)."""
+
+    def __init__(self, lecturas: List[LecturaMedidor], puede_corregir: bool, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._lecturas = {lec.medidor: lec for lec in lecturas}
+        self.setWindowTitle("Registrar lectura de medidor")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.combo_medidor = QComboBox(self)
+        for codigo, texto in MEDIDORES.items():
+            self.combo_medidor.addItem(texto, codigo)
+        self.campo_valor = QDoubleSpinBox(self)
+        self.campo_valor.setRange(0, 9_999_999)
+        self.campo_valor.setDecimals(1)
+        self.label_actual = QLabel("", self)
+        self.label_actual.setObjectName("ayudaSeccion")
+        self.check_correccion = QCheckBox("Corrección (la lectura anterior estaba mal)", self)
+        self.check_correccion.setVisible(puede_corregir)
+        self.campo_motivo = QLineEdit(self)
+        self.campo_motivo.setPlaceholderText("Motivo de la corrección (obligatorio)")
+        self.campo_motivo.setVisible(False)
+        self.check_correccion.toggled.connect(self.campo_motivo.setVisible)
+        form.addRow("Medidor", self.combo_medidor)
+        form.addRow(theme.etiqueta_requerida("Lectura"), self.campo_valor)
+        form.addRow("", self.label_actual)
+        form.addRow("", self.check_correccion)
+        form.addRow("", self.campo_motivo)
+        layout.addLayout(form)
+        self.botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+                                        self)
+        self.boton_firmar = self.botones.button(QDialogButtonBox.StandardButton.Ok)
+        self.boton_firmar.setText("✍️ Firmar lectura")
+        self.botones.accepted.connect(self._aceptar)
+        self.botones.rejected.connect(self.reject)
+        layout.addWidget(self.botones)
+        primero = next(iter(self._lecturas), None)
+        if primero:
+            self.combo_medidor.setCurrentIndex(max(0, self.combo_medidor.findData(primero)))
+        self._precargar()
+        self.combo_medidor.currentIndexChanged.connect(self._precargar)
+        self.campo_valor.valueChanged.connect(self._actualizar)
+        self.check_correccion.toggled.connect(self._actualizar)
+        self.campo_motivo.textChanged.connect(self._actualizar)
+
+    def _precargar(self) -> None:
+        actual = self._lecturas.get(self.combo_medidor.currentData())
+        self.campo_valor.setSuffix(f" {UNIDAD_MEDIDOR.get(self.combo_medidor.currentData(), '')}")
+        self.campo_valor.setValue(actual.valor if actual else 0)
+        self._actualizar()
+
+    def _actualizar(self) -> None:
+        medidor = self.combo_medidor.currentData()
+        actual = self._lecturas.get(medidor)
+        unidad = UNIDAD_MEDIDOR.get(medidor, "")
+        texto = ("Sin lecturas anteriores." if actual is None else
+                 f"Anterior: {_num_medidor(actual.valor)} {unidad} · {formatear_fecha_hora(actual.fecha_hora)}")
+        baja = actual is not None and self.campo_valor.value() < actual.valor
+        correccion = self.check_correccion.isChecked()
+        if baja and not correccion:
+            texto += "  ⛔ menor que la anterior"
+        self.label_actual.setText(texto)
+        self.boton_firmar.setEnabled((not baja or correccion) and (not correccion or bool(self.campo_motivo.text().strip())))
+
+    def _aceptar(self) -> None:
+        if self.boton_firmar.isEnabled():
+            self.accept()
+
+    def datos(self) -> tuple:
+        return (self.combo_medidor.currentData(), self.campo_valor.value(), self.check_correccion.isChecked(),
+                self.campo_motivo.text().strip())
+
+
+class DialogoServicePreventivo(QDialog):
+    def __init__(self, preventivo: PreventivoItem, lectura_actual: Optional[float], firmante: str,
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._preventivo = preventivo
+        self.setWindowTitle(f"Service: {preventivo.titulo}")
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        ayuda = QLabel(f"{preventivo.describir_intervalo()}. Registrá el service realizado; si es el primero que se "
+                       "carga, sirve como punto de partida para los próximos vencimientos.", self)
+        ayuda.setObjectName("ayudaSeccion")
+        ayuda.setWordWrap(True)
+        layout.addWidget(ayuda)
+        form = QFormLayout()
+        self.campo_valor = QDoubleSpinBox(self)
+        self.campo_valor.setRange(0, 9_999_999)
+        self.campo_valor.setDecimals(1)
+        if preventivo.medidor:
+            self.campo_valor.setSuffix(f" {UNIDAD_MEDIDOR.get(preventivo.medidor, '')}")
+            if lectura_actual is not None:
+                self.campo_valor.setValue(lectura_actual)
+            form.addRow(theme.etiqueta_requerida(MEDIDORES.get(preventivo.medidor, "Medidor")), self.campo_valor)
+        self.campo_taller = QLineEdit(self)
+        self.campo_taller.setPlaceholderText("Taller / quién lo hizo (opcional)")
+        self.campo_observaciones = QPlainTextEdit(self)
+        self.campo_observaciones.setFixedHeight(60)
+        form.addRow("Taller", self.campo_taller)
+        form.addRow("Observaciones", self.campo_observaciones)
+        layout.addLayout(form)
+        firma = QLabel(f"✍️ Firma: {firmante}. Fecha, hora y huella las registra el sistema.", self)
+        firma.setObjectName("ayudaSeccion")
+        firma.setWordWrap(True)
+        layout.addWidget(firma)
+        botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self)
+        botones.button(QDialogButtonBox.StandardButton.Ok).setText("✍️ Firmar service")
+        botones.accepted.connect(self.accept)
+        botones.rejected.connect(self.reject)
+        layout.addWidget(botones)
+
+    def datos(self) -> tuple:
+        valor = self.campo_valor.value() if self._preventivo.medidor else None
+        return valor, self.campo_taller.text().strip(), self.campo_observaciones.toPlainText().strip()
+
+
+class DialogoSemaforos(QDialog, _ConTareas):
+    """Umbrales del semáforo por cadencia (solo ADMIN)."""
+
+    def __init__(self, frecuencias: List[Frecuencia], guardar: Callable[[str, int, int], Frecuencia],
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._init_tareas()
+        self._guardar = guardar
+        self.cambio = False
+        self.setWindowTitle("Semáforos de mantenimiento")
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        ayuda = QLabel("Días de calendario desde la última revisión. 🟡 = por vencer, 🔴 = vencida (una tarea crítica "
+                       "vencida saca el ítem de servicio).", self)
+        ayuda.setObjectName("ayudaSeccion")
+        ayuda.setWordWrap(True)
+        layout.addWidget(ayuda)
+        grid = QGridLayout()
+        grid.addWidget(QLabel("Cadencia", self), 0, 0)
+        grid.addWidget(QLabel("🟡 desde (días)", self), 0, 1)
+        grid.addWidget(QLabel("🔴 desde (días)", self), 0, 2)
+        self.campos: Dict[str, tuple] = {}
+        for fila, f in enumerate(frecuencias, start=1):
+            amarillo, rojo = QSpinBox(self), QSpinBox(self)
+            amarillo.setRange(0, 365)
+            rojo.setRange(1, 366)
+            amarillo.setValue(f.amarillo_desde_dias)
+            rojo.setValue(f.rojo_desde_dias)
+            grid.addWidget(QLabel(f"{ICONOS_FRECUENCIA.get(f.frecuencia, '')} {FRECUENCIAS.get(f.frecuencia)}", self),
+                           fila, 0)
+            grid.addWidget(amarillo, fila, 1)
+            grid.addWidget(rojo, fila, 2)
+            self.campos[f.frecuencia] = (amarillo, rojo, f)
+        layout.addLayout(grid)
+        self.botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+                                        self)
+        self.botones.accepted.connect(self._guardar_todo)
+        self.botones.rejected.connect(self.reject)
+        layout.addWidget(self.botones)
+
+    def cambios(self) -> List[tuple]:
+        return [(codigo, a.value(), r.value()) for codigo, (a, r, f) in self.campos.items()
+                if (a.value(), r.value()) != (f.amarillo_desde_dias, f.rojo_desde_dias)]
+
+    def _guardar_todo(self) -> None:
+        cambios = self.cambios()
+        if any(a >= r for _, a, r in cambios):
+            QMessageBox.warning(self, "Umbrales inválidos", "El amarillo tiene que empezar antes que el rojo.")
+            return
+        if not cambios:
+            self.reject()
+            return
+        self.botones.setEnabled(False)
+        guardar = self._guardar
+        self._ejecutar(lambda: [guardar(*c) for c in cambios], self._al_guardar, self._al_fallar)
+
+    def _al_guardar(self, _resultado) -> None:
+        self.cambio = True
+        self.accept()
+
+    def _al_fallar(self, mensaje: str) -> None:
+        self.botones.setEnabled(True)
+        QMessageBox.warning(self, "No se pudieron guardar los semáforos", mensaje)
 
 
 # =============================================================================
@@ -996,6 +1395,14 @@ class PaginaMantenimiento(QWidget, _ConTareas):
         self.boton_plantillas = QPushButton("⚙️ Plantillas", contenido)
         self.boton_plantillas.setObjectName("botonLimpiar")
         self.boton_plantillas.clicked.connect(self._abrir_plantillas)
+        self.boton_era = QPushButton("🫁 Cilindros ERA", contenido)
+        self.boton_era.setObjectName("botonLimpiar")
+        self.boton_era.setToolTip("Recargas (presión inicial / final), prueba hidráulica y alta de cilindros")
+        self.boton_era.clicked.connect(self.abrir_cilindros_era)
+        self.boton_semaforos = QPushButton("🚦 Semáforos", contenido)
+        self.boton_semaforos.setObjectName("botonLimpiar")
+        self.boton_semaforos.setToolTip("Días para 🟡 / 🔴 de cada cadencia (solo Administrador)")
+        self.boton_semaforos.clicked.connect(self._abrir_semaforos)
         self.boton_configurar = QPushButton("🔑 Configurar conexión", contenido)
         self.boton_configurar.setObjectName("botonPrimarioAzul")
         self.boton_configurar.setVisible(False)
@@ -1007,7 +1414,8 @@ class PaginaMantenimiento(QWidget, _ConTareas):
         self.boton_escanear.setObjectName("botonPrimarioAzul")
         self.boton_escanear.setToolTip("Pistola lectora, código a mano o cámara (Ctrl+K desde cualquier sección)")
         self.boton_escanear.clicked.connect(self.escanear)
-        for boton in (self.boton_completar, self.boton_escanear, self.boton_historial, self.boton_plantillas):
+        for boton in (self.boton_completar, self.boton_escanear, self.boton_historial, self.boton_plantillas,
+                      self.boton_era, self.boton_semaforos):
             boton.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(boton)
         acciones.addStretch(1)
@@ -1185,7 +1593,8 @@ class PaginaMantenimiento(QWidget, _ConTareas):
             detalle = (f"{r.al_dia} al día · {r.por_vencer} por vencer · {r.pendientes} pendientes · "
                        f"{r.vencidas} vencidas · {r.fallas} con falla")
             self.tabla.setCellWidget(fila, COL_CUMPLIMIENTO, _celda_chip(
-                ESTADOS_TAREA[r.estado].upper(), TONO_ESTADO_TAREA[r.estado], detalle))
+                f"{SEMAFOROS[semaforo_de_estado(r.estado)]} {ESTADOS_TAREA[r.estado].upper()}",
+                TONO_ESTADO_TAREA[r.estado], detalle))
             texto_estado = ESTADOS_INVENTARIO.get(i.estado, i.estado).upper()
             if i.fuera_servicio_automatico:
                 texto_estado = "⚙️ " + texto_estado
@@ -1233,6 +1642,8 @@ class PaginaMantenimiento(QWidget, _ConTareas):
                                         "Para firmar la revisión identificate con el chip 👤 de la barra superior.")
         self.boton_historial.setEnabled(not self._sin_credenciales)
         self.boton_plantillas.setEnabled(not self._sin_credenciales)
+        self.boton_era.setEnabled(not self._sin_credenciales)
+        self.boton_semaforos.setVisible(self._operador_id is not None and es_admin(self._rol))
 
     # -- Acciones ---------------------------------------------------------------------
 
@@ -1315,13 +1726,66 @@ class PaginaMantenimiento(QWidget, _ConTareas):
 
     def _abrir_ficha(self, ficha: FichaActivo) -> None:
         self._set_chip(f"🔳 {ficha.item.codigo_qr}", "ok")
-        dialogo = DialogoFichaActivo(ficha, self._cliente_factory, self._operador_id, self._operador_nombre, self)
+        dialogo = DialogoFichaActivo(ficha, self._cliente_factory, self._operador_id, self._operador_nombre, self,
+                                     rol=self._rol,
+                                     cargar_extras=self._cargar_extras if self._usa_nube_real() else None)
         dialogo.exec()
         if dialogo.hubo_cambios:
             self.refrescar()
 
+    def _usa_nube_real(self) -> bool:
+        return self._cliente_factory is MantenimientoCliente
+
+    def _cargar_extras(self, item) -> Dict[str, Any]:
+        """Preventivos, lecturas y (si es un cilindro ERA) sus datos técnicos.
+        Corre en un TareaSupabase. Si la base todavía no tiene esas vistas
+        (migración sin aplicar) la ficha se muestra igual, sin el bloque."""
+        from app.services.supabase_client import SupabaseSyncError
+
+        cliente = self._cliente_factory()
+        extras: Dict[str, Any] = {"preventivos": [], "lecturas": [], "cilindro": None}
+        try:
+            extras["preventivos"] = cliente.preventivos_item(item.id)
+            extras["lecturas"] = cliente.lecturas_actuales(item.id)
+        except SupabaseSyncError:
+            pass
+        if item.categoria == "PROTECCION_RESPIRATORIA":
+            from app.services.era_service import EraCliente, EraError
+
+            try:
+                extras["cilindro"] = EraCliente().buscar(item.codigo_qr)
+            except (EraError, SupabaseSyncError):
+                pass
+        return extras
+
+    def abrir_cilindros_era(self) -> None:
+        from app.services.inventario_service import InventarioCliente
+        from app.ui.era_view import DialogoCilindrosEra
+
+        dialogo = DialogoCilindrosEra(self._operador_id, self._rol, self._operador_nombre,
+                                      jerarquia_factory=lambda: InventarioCliente().jerarquia(), parent=self)
+        dialogo.refrescar()
+        dialogo.exec()
+        self.refrescar()
+
+    def _abrir_semaforos(self) -> None:
+        if self._operador_id is None or not es_admin(self._rol):
+            return
+        operador, rol = self._operador_id, self._rol
+        self._ejecutar(lambda: self._cliente_factory().frecuencias(),
+                       lambda frecuencias: self._editar_semaforos(frecuencias, operador, rol),
+                       lambda msg: QMessageBox.warning(self, "No se pudieron leer los semáforos", msg))
+
+    def _editar_semaforos(self, frecuencias: List[Frecuencia], operador: int, rol: Optional[str]) -> None:
+        dialogo = DialogoSemaforos(frecuencias, lambda f, a, r: self._cliente_factory().guardar_frecuencia(
+            operador, rol, f, a, r), self)
+        if dialogo.exec() == QDialog.DialogCode.Accepted and dialogo.cambio:
+            self._set_chip("🚦 Semáforos actualizados", "ok")
+            self.refrescar()
+
     def _abrir_historial(self) -> None:
         DialogoHistorial(self._cliente_factory, self.item_seleccionado(), self).exec()
+
 
     def _abrir_plantillas(self) -> None:
         dialogo = DialogoPlantillas(self._cliente_factory, self._operador_id, self._rol, self)

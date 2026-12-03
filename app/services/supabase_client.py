@@ -174,6 +174,12 @@ class ResultadoDocumentos:
 
 # -- Bridge ------------------------------------------------------------------------
 
+def _pin_hash_para_nube(pin: Optional[str]) -> Optional[str]:
+    from app.core.security import es_hash
+
+    return pin if es_hash(pin) else None
+
+
 class SupabaseBridge:
     def __init__(self, credenciales: Optional[SupabaseCredenciales] = None,
                  session: Optional[requests.Session] = None,
@@ -213,11 +219,16 @@ class SupabaseBridge:
                 "telefono_whatsapp": tel,
                 "rol": (p.rol or "BOMBERO").upper(),
                 "activo": bool(p.activo),
+                # Hash PBKDF2 del PIN (nunca el PIN): la página móvil de QR
+                # verifica legajo + PIN contra esto. Un PIN legado en claro no se sube.
+                "pin_hash": _pin_hash_para_nube(getattr(p, "pin", None)),
             })
         return filas
 
     def upsert_personal(self, filas: list[dict]) -> int:
-        """UPSERT masivo por PK `id` (Prefer: resolution=merge-duplicates)."""
+        """UPSERT masivo por PK `id` (Prefer: resolution=merge-duplicates).
+        Si la base todavía no tiene la columna `pin_hash` (migración del acceso
+        móvil sin aplicar), reintenta sin ella: el padrón no se traba por eso."""
         url = f"{self._cred.url.rstrip('/')}/rest/v1/{TABLA_PERSONAL}"
         headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
         for i in range(0, len(filas), TAMANIO_LOTE):
@@ -225,6 +236,11 @@ class SupabaseBridge:
             try:
                 resp = self._http.post(url, params={"on_conflict": "id"}, json=lote,
                                        headers=headers, timeout=self._timeout)
+                if resp.status_code == 400 and "pin_hash" in (resp.text or "") and any("pin_hash" in f for f in lote):
+                    log.warning("personal_cloud sin columna pin_hash: se sube el padrón sin los PIN del acceso móvil.")
+                    lote = [{k: v for k, v in f.items() if k != "pin_hash"} for f in lote]
+                    resp = self._http.post(url, params={"on_conflict": "id"}, json=lote,
+                                           headers=headers, timeout=self._timeout)
                 resp.raise_for_status()
             except requests.exceptions.Timeout as exc:
                 raise SupabaseSyncError(f"Timeout sincronizando {TABLA_PERSONAL}.") from exc
