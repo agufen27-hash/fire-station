@@ -4,7 +4,7 @@
   "description": "Valida las migraciones de Supabase y corre supabase/tests/*.sql en PGlite (Postgres WASM).",
   "type": "module",
   "scripts": {
-    "test": "node run.mjs ../../supabase/migrations ../../supabase/tests/inventario_mantenimiento_era.sql ../../supabase/tests/inventario_importacion_excel.sql"
+    "test": "node run.mjs ../../supabase/migrations ../../supabase/tests/inventario_mantenimiento_era.sql ../../supabase/tests/inventario_importacion_excel.sql ../../supabase/tests/mantenimiento_tareas_csv.sql"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17"

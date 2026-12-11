@@ -10,6 +10,8 @@ Objetos de Supabase (supabase/migrations/*mantenimiento*):
   * rpc_mantenimiento_registrar           cualquier integrante activo
   * rpc_mantenimiento_tarea_guardar / _desactivar   solo ADMIN
   * mantenimiento_frecuencias      umbrales del semáforo por cadencia (ADMIN)
+  * rpc_mantenimiento_importar_tareas     tareas por UNIDAD desde CSV (solo ADMIN, todo o nada;
+                                          ver app/services/mantenimiento_csv.py)
   * vw_mantenimiento_preventivos_item / vw_mantenimiento_lecturas_actuales
   * rpc_mantenimiento_lectura_registrar / rpc_mantenimiento_preventivo_ejecutar  (cualquier integrante)
   * rpc_mantenimiento_preventivo_guardar / _desactivar                            (solo ADMIN)
@@ -110,6 +112,9 @@ MOTIVOS = {
     "FALTA_VALOR_MEDIDOR": "Indicá la lectura del medidor al momento del service.",
     "REGISTRO_INEXISTENTE": "El registro no existe.",
     "TIPO_INVALIDO": "Tipo de registro inválido.",
+    "UNIDAD_INEXISTENTE": "La unidad ya no existe o fue dada de baja. Actualizá la lista.",
+    "SIN_FILAS": "El archivo no tiene tareas.",
+    "DEMASIADAS_FILAS": "El archivo supera las 5000 tareas.",
 }
 
 # -- Semáforo -----------------------------------------------------------------------
@@ -291,9 +296,15 @@ class TareaPlantilla:
     item_nombre: Optional[str]
     orden: int
     activo: bool
+    ubicacion_id: Optional[str] = None
+    ubicacion_nombre: Optional[str] = None
+    codigo_externo: Optional[str] = None
+    prioridad: Optional[str] = None
 
     @property
     def alcance(self) -> str:
+        if self.ubicacion_id:
+            return f"Unidad: {self.ubicacion_nombre or self.ubicacion_id}"
         if self.item_id:
             return f"Ítem: {self.item_nombre or self.item_id}"
         from app.services.inventario_service import CATEGORIAS
@@ -306,7 +317,9 @@ def plantilla_desde_fila(fila: Mapping[str, Any]) -> TareaPlantilla:
         id=str(fila["id"]), titulo=fila.get("titulo") or "", descripcion=fila.get("descripcion"),
         frecuencia=fila["frecuencia"], critica=bool(fila.get("critica")), categoria=fila.get("categoria"),
         item_id=fila.get("item_id"), item_nombre=fila.get("item_nombre"), orden=int(fila.get("orden") or 100),
-        activo=bool(fila.get("activo", True)),
+        activo=bool(fila.get("activo", True)), ubicacion_id=fila.get("ubicacion_id"),
+        ubicacion_nombre=fila.get("ubicacion_nombre"), codigo_externo=fila.get("codigo_externo"),
+        prioridad=fila.get("prioridad"),
     )
 
 
@@ -708,7 +721,7 @@ class MantenimientoCliente(ClienteSupabaseRest):
     def guardar_preventivo(self, operador_id: Optional[int], rol: Optional[str], datos: Mapping[str, Any],
                            preventivo_id: Optional[str] = None) -> PlantillaPreventivo:
         exigir_admin(rol, operador_id)
-        campos = ("titulo", "descripcion", "categoria", "item_id", "medidor", "intervalo", "aviso_antes",
+        campos = ("titulo", "descripcion", "categoria", "item_id", "ubicacion_id", "medidor", "intervalo", "aviso_antes",
                   "intervalo_dias", "aviso_dias", "critica", "orden")
         limpio = {k: (v.strip() if isinstance(v, str) else v) for k, v in datos.items() if k in campos}
         r = self._exigir_ok(self._rpc("rpc_mantenimiento_preventivo_guardar", {
@@ -719,3 +732,59 @@ class MantenimientoCliente(ClienteSupabaseRest):
         exigir_admin(rol, operador_id)
         self._exigir_ok(self._rpc("rpc_mantenimiento_preventivo_desactivar",
                                   {"p_operador_id": operador_id, "p_id": preventivo_id}))
+
+    # -- Tareas por unidad desde / hacia CSV -------------------------------------------------
+
+    def unidades_vigentes(self) -> list:
+        """Las ubicaciones ACTIVAS del inventario: lo que el CSV llama «Unidad»."""
+        from app.services.inventario_service import InventarioCliente
+        from app.services.mantenimiento_csv import Unidad
+
+        cliente = InventarioCliente(self._cred, self._http, self._timeout)
+        return [Unidad(u.id, u.codigo, u.nombre) for u in cliente.listar_ubicaciones() if u.activo]
+
+    def tareas_csv_actuales(self) -> List[Dict[str, Any]]:
+        """Tareas y programadas activas con ID de CSV (para la plantilla y para prever altas / cambios)."""
+        filtro = {"codigo_externo": "not.is.null", "activo": "is.true"}
+        tareas = self._pedir("GET", "vw_mantenimiento_tareas", params={
+            "select": "codigo_externo,ubicacion_id,frecuencia,frecuencia_etiqueta,plazo_dias,amarillo_dias,"
+                      "prioridad,critica,bloque,ubicacion_detalle,titulo,descripcion,tiempo_estimado_min,vence_desde",
+            "order": "codigo_externo.asc", **filtro}) or []
+        preventivos = self._pedir("GET", "mantenimiento_preventivos", params={
+            "select": "codigo_externo,ubicacion_id,frecuencia_etiqueta,intervalo_dias,aviso_dias,prioridad,critica,"
+                      "bloque,ubicacion_detalle,titulo,descripcion,tiempo_estimado_min,vence_desde",
+            "order": "codigo_externo.asc", **filtro}) or []
+        return list(tareas) + list(preventivos)
+
+    def plantilla_csv(self) -> bytes:
+        """Plantilla para editar afuera: encabezados exactos, las tareas actuales con ID (o
+        ejemplos) y las unidades vigentes. UTF-8 con BOM."""
+        from app.services.mantenimiento_csv import generar_plantilla
+
+        return generar_plantilla(self.unidades_vigentes(), self.tareas_csv_actuales())
+
+    def importar_tareas_csv(self, operador_id: Optional[int], rol: Optional[str], plan) -> Any:
+        """Alta / actualización por ID, todo o nada. Errores de filas: CsvInvalido con cada
+        fila y las unidades vigentes (nada queda escrito)."""
+        from app.services.mantenimiento_csv import CsvInvalido, ResultadoImportacionCsv
+
+        exigir_admin(rol, operador_id)
+        r = self._rpc("rpc_mantenimiento_importar_tareas", {
+            "p_operador_id": operador_id,
+            "p_filas": [f.datos() for f in plan.filas],
+            "p_archivo": plan.archivo,
+            "p_huella_archivo": plan.huella,
+        })
+        if isinstance(r, dict) and not r.get("ok") and r.get("motivo") == "FILA_INVALIDA":
+            errores = [(e.get("fila") or 0, e.get("detalle") or "dato inválido") for e in r.get("errores") or []]
+            if not errores:
+                errores = [(r.get("fila") or 0, r.get("detalle") or "dato inválido")]
+            raise CsvInvalido(errores + [(0, "No se importó nada.")],
+                              [u.get("nombre") or "" for u in r.get("unidades_disponibles") or []],
+                              [e["unidad"] for e in r.get("errores") or [] if e.get("unidad")])
+        r = self._exigir_ok(r)
+        return ResultadoImportacionCsv(
+            importacion_id=r.get("importacion_id"), filas=int(r.get("filas") or len(plan.filas)),
+            creadas=int(r.get("creadas") or 0), actualizadas=int(r.get("actualizadas") or 0),
+            sin_cambios=int(r.get("sin_cambios") or 0), movidas=int(r.get("movidas") or 0),
+            activos_unidad_creados=int(r.get("activos_unidad_creados") or 0))

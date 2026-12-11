@@ -14,6 +14,9 @@ Página "Mantenimiento" del escritorio: checklists preventivos por cadencia.
     identificado (chip 👤); sin operador no se puede registrar.
   * "Historial" (supervisión: quién revisó qué y cuándo, con el detalle) y
     "Plantillas" (las tareas; alta / edición / desactivación solo ADMIN).
+    En Plantillas: "⬇️ Descargar plantilla CSV" (encabezados, tareas actuales
+    o ejemplos y unidades vigentes) y "📥 Importar tareas CSV" (solo ADMIN,
+    todo o nada, actualiza por ID: app/services/mantenimiento_csv.py).
   * Semáforo 🟢🟡🔴 por días desde la última revisión (umbrales editables por
     un ADMIN en "🚦 Semáforos"; de fábrica SEMANAL 🟡 5-7 / 🔴 > 7 y MENSUAL
     🟡 25-29 / 🔴 >= 30).
@@ -29,6 +32,7 @@ cargado para reintentar. Toda llamada a la nube corre en un TareaSupabase.
 from __future__ import annotations
 
 from html import escape
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from PySide6.QtCore import QTimer, Qt
@@ -41,6 +45,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -100,6 +105,7 @@ from app.services.mantenimiento_service import (
     semaforo_de_estado,
     validar_respuestas,
 )
+from app.services.mantenimiento_csv import CsvInvalido, PlanCsv, leer_csv
 from app.services.supabase_client import SupabaseConfigError, cargar_credenciales
 from app.ui import theme
 from app.ui.libro_guardia_view import DialogoCredencialesSupabase, _crear_chip, formatear_fecha_hora
@@ -513,6 +519,11 @@ class DialogoEditarTarea(QDialog):
         self.check_critica = QCheckBox("Crítica: si falla o se vence, el ítem queda FUERA DE SERVICIO", self)
         self.radio_categoria = QRadioButton("Toda una categoría", self)
         self.radio_item = QRadioButton("Un ítem puntual", self)
+        # Tarea importada por CSV: aplica a una unidad (se puede pasar a categoría / ítem).
+        self._ubicacion_id = tarea.ubicacion_id if tarea is not None else None
+        self.radio_unidad = QRadioButton(f"Unidad: {tarea.ubicacion_nombre or 'importada'}"
+                                         if self._ubicacion_id else "Unidad", self)
+        self.radio_unidad.setVisible(bool(self._ubicacion_id))
         self.combo_categoria = QComboBox(self)
         for codigo, texto in CATEGORIAS.items():
             self.combo_categoria.addItem(texto, codigo)
@@ -526,6 +537,7 @@ class DialogoEditarTarea(QDialog):
         alcance = QHBoxLayout()
         alcance.addWidget(self.radio_categoria)
         alcance.addWidget(self.radio_item)
+        alcance.addWidget(self.radio_unidad)
         alcance.addStretch(1)
         form.addRow(theme.etiqueta_requerida("Título"), self.campo_titulo)
         form.addRow("Instrucciones", self.campo_descripcion)
@@ -543,6 +555,7 @@ class DialogoEditarTarea(QDialog):
         layout.addWidget(self.botones)
 
         self.radio_categoria.toggled.connect(self._actualizar)
+        self.radio_item.toggled.connect(self._actualizar)
         self.campo_titulo.textChanged.connect(self._actualizar)
         self.radio_item.setEnabled(bool(items))
         if tarea is not None:
@@ -551,7 +564,9 @@ class DialogoEditarTarea(QDialog):
             self.combo_frecuencia.setCurrentIndex(max(0, self.combo_frecuencia.findData(tarea.frecuencia)))
             self.check_critica.setChecked(tarea.critica)
             self.spin_orden.setValue(tarea.orden)
-            if tarea.item_id:
+            if self._ubicacion_id:
+                self.radio_unidad.setChecked(True)
+            elif tarea.item_id:
                 self.radio_item.setChecked(True)
                 self.combo_item.setCurrentIndex(max(0, self.combo_item.findData(tarea.item_id)))
             else:
@@ -562,20 +577,21 @@ class DialogoEditarTarea(QDialog):
         self._actualizar()
 
     def _actualizar(self) -> None:
-        por_categoria = self.radio_categoria.isChecked()
-        self.combo_categoria.setEnabled(por_categoria)
-        self.combo_item.setEnabled(not por_categoria)
+        self.combo_categoria.setEnabled(self.radio_categoria.isChecked())
+        self.combo_item.setEnabled(self.radio_item.isChecked())
         self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.campo_titulo.text().strip()))
 
     def datos(self) -> dict:
         por_categoria = self.radio_categoria.isChecked()
+        por_unidad = self.radio_unidad.isChecked() and bool(self._ubicacion_id)
         return {
             "titulo": self.campo_titulo.text().strip(),
             "descripcion": self.campo_descripcion.toPlainText().strip(),
             "frecuencia": self.combo_frecuencia.currentData(),
             "critica": self.check_critica.isChecked(),
             "categoria": self.combo_categoria.currentData() if por_categoria else None,
-            "item_id": None if por_categoria else self.combo_item.currentData(),
+            "item_id": self.combo_item.currentData() if self.radio_item.isChecked() else None,
+            "ubicacion_id": self._ubicacion_id if por_unidad else None,
             "orden": self.spin_orden.value(),
         }
 
@@ -612,9 +628,17 @@ class DialogoPlantillas(QDialog, _ConTareas):
         self.boton_editar.setObjectName("botonPrimarioAzul")
         self.boton_desactivar = QPushButton("⛔ Desactivar", self)
         self.boton_desactivar.setObjectName("botonLimpiar")
-        for boton in (self.boton_nueva, self.boton_editar, self.boton_desactivar):
+        self.boton_importar_csv = QPushButton("📥 Importar tareas CSV", self)
+        self.boton_importar_csv.setObjectName("botonPrimarioAzul")
+        self.boton_importar_csv.setToolTip("Alta y actualización de tareas por unidad desde un CSV "
+                                           "(todo o nada; actualiza por ID sin perder el historial).")
+        for boton in (self.boton_nueva, self.boton_editar, self.boton_desactivar, self.boton_importar_csv):
             boton.setVisible(admin)
             acciones.addWidget(boton)
+        self.boton_plantilla_csv = QPushButton("⬇️ Descargar plantilla CSV", self)
+        self.boton_plantilla_csv.setToolTip("Encabezados exactos, las tareas actuales (o ejemplos) y las unidades "
+                                            "vigentes, para editar en Excel y volver a importar.")
+        acciones.addWidget(self.boton_plantilla_csv)
         if not admin:
             candado = QLabel("🔒 Solo un Administrador identificado puede crear, editar o desactivar tareas.", self)
             candado.setObjectName("ayudaSeccion")
@@ -624,6 +648,8 @@ class DialogoPlantillas(QDialog, _ConTareas):
         self.boton_nueva.clicked.connect(lambda: self._editar(None))
         self.boton_editar.clicked.connect(lambda: self._editar(self._seleccionada()))
         self.boton_desactivar.clicked.connect(self._desactivar)
+        self.boton_plantilla_csv.clicked.connect(self.descargar_plantilla_csv)
+        self.boton_importar_csv.clicked.connect(self.importar_csv)
 
         self.tabla = QTableWidget(self)
         self.tabla.setColumnCount(5)
@@ -668,7 +694,7 @@ class DialogoPlantillas(QDialog, _ConTareas):
             celda = QTableWidgetItem(f"{ICONOS_FRECUENCIA.get(t.frecuencia, '')} {FRECUENCIAS[t.frecuencia]}")
             celda.setData(Qt.ItemDataRole.UserRole, t.id)
             self.tabla.setItem(fila, 0, celda)
-            tarea = QTableWidgetItem(t.titulo)
+            tarea = QTableWidgetItem(f"{t.titulo}  [{t.codigo_externo}]" if t.codigo_externo else t.titulo)
             tarea.setToolTip(t.descripcion or "")
             self.tabla.setItem(fila, 1, tarea)
             self.tabla.setItem(fila, 2, QTableWidgetItem("⚠️ Sí" if t.critica else ""))
@@ -714,6 +740,109 @@ class DialogoPlantillas(QDialog, _ConTareas):
     def _al_guardar(self, _resultado) -> None:
         self.cambio = True
         self._cargar()
+
+    # -- CSV -------------------------------------------------------------------------
+
+    def descargar_plantilla_csv(self) -> None:
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar plantilla de tareas de mantenimiento",
+                                              "Tareas_Mantenimiento_FireStation.csv", "CSV (*.csv)")
+        if not ruta:
+            return
+        self.boton_plantilla_csv.setEnabled(False)
+
+        def al_fallar(msg: str) -> None:
+            self.boton_plantilla_csv.setEnabled(True)
+            QMessageBox.warning(self, "No se pudo generar la plantilla", msg)
+
+        self._ejecutar(lambda: self._cliente_factory().plantilla_csv(),
+                       lambda datos: self._guardar_plantilla(ruta, datos), al_fallar)
+
+    def _guardar_plantilla(self, ruta: str, datos: bytes) -> None:
+        self.boton_plantilla_csv.setEnabled(True)
+        try:
+            Path(ruta).write_bytes(datos)
+        except OSError as e:
+            QMessageBox.warning(self, "No se pudo guardar la plantilla", str(e))
+            return
+        QMessageBox.information(
+            self, "Plantilla guardada",
+            f"Se guardó {Path(ruta).name} (UTF-8, se abre bien en Excel).\n\n"
+            "Editá las tareas respetando los encabezados. Las filas cuyo ID empieza con «#» no se importan: "
+            "al final están las unidades vigentes, escribilas tal cual en la columna Unidad.")
+
+    def importar_csv(self) -> None:
+        if not self._admin:
+            return
+        ruta, _ = QFileDialog.getOpenFileName(self, "Importar tareas de mantenimiento", "",
+                                              "CSV (*.csv);;Todos los archivos (*)")
+        if not ruta:
+            return
+        self.boton_importar_csv.setEnabled(False)
+        self.label_estado.setText("Validando el archivo contra las unidades vigentes…")
+
+        def preparar():
+            cliente = self._cliente_factory()
+            try:
+                plan = leer_csv(ruta, cliente.unidades_vigentes())
+            except CsvInvalido as e:
+                return e
+            return plan, [t["codigo_externo"] for t in cliente.tareas_csv_actuales()]
+
+        self._ejecutar(preparar, self._confirmar_importacion, self._al_fallar_csv)
+
+    def _al_fallar_csv(self, mensaje: str) -> None:
+        self.boton_importar_csv.setEnabled(True)
+        self.label_estado.setText("")
+        QMessageBox.warning(self, "No se pudo importar", mensaje)
+
+    def mostrar_errores_csv(self, error: CsvInvalido) -> None:
+        self.boton_importar_csv.setEnabled(True)
+        self.label_estado.setText(f"El archivo tiene {len(error.errores)} error(es): no se importó nada.")
+        caja = QMessageBox(QMessageBox.Icon.Warning, "El CSV tiene errores",
+                           f"No se importó nada: corregí el archivo y volvé a importarlo.\n\n{error.texto(12)}",
+                           QMessageBox.StandardButton.Ok, self)
+        caja.setDetailedText(error.texto(limite=10_000))
+        caja.exec()
+
+    def _confirmar_importacion(self, resultado) -> None:
+        if isinstance(resultado, CsvInvalido):
+            self.mostrar_errores_csv(resultado)
+            return
+        plan, existentes = resultado
+        nuevas, actualizar = plan.nuevas_y_existentes(existentes)
+        programadas = sum(1 for f in plan.filas if f.programada)
+        unidades = "\n".join(f"   • {u}: {n}" for u, n in sorted(plan.por_unidad().items()))
+        texto = (f"{plan.archivo}: {len(plan.filas)} tarea(s) válidas "
+                 f"({len(plan.filas) - programadas} de checklist, {programadas} programadas).\n\n"
+                 f"Por unidad:\n{unidades}\n\n"
+                 f"{nuevas} nueva(s) y {actualizar} que ya existen y se actualizan por ID "
+                 "(conservan historial y semáforos). Las tareas que no están en el archivo no se tocan.\n\n"
+                 "¿Importar? Se escribe todo junto o nada.")
+        self.label_estado.setText("")
+        if QMessageBox.question(self, "Importar tareas CSV", texto) != QMessageBox.StandardButton.Yes:
+            self.boton_importar_csv.setEnabled(True)
+            return
+        self._importar_plan(plan)
+
+    def _importar_plan(self, plan: PlanCsv) -> None:
+        op, rol = self._operador_id, self._rol
+        self.label_estado.setText("Importando…")
+
+        def importar():
+            try:
+                return self._cliente_factory().importar_tareas_csv(op, rol, plan)
+            except CsvInvalido as e:
+                return e
+
+        self._ejecutar(importar, self._al_importar, self._al_fallar_csv)
+
+    def _al_importar(self, resultado) -> None:
+        if isinstance(resultado, CsvInvalido):
+            self.mostrar_errores_csv(resultado)
+            return
+        self.boton_importar_csv.setEnabled(True)
+        QMessageBox.information(self, "Tareas importadas", resultado.texto())
+        self._al_guardar(resultado)
 
 
 # =============================================================================
