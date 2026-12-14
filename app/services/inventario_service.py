@@ -131,6 +131,16 @@ def exigir_admin(rol: Optional[str], operador_id: Optional[int]) -> None:
         raise InventarioError("Modificar el inventario requiere rol Administrador.")
 
 
+def guardar_plantilla_importacion(ruta, operador_id: Optional[int], rol: Optional[str],
+                                  ubicaciones: Any = ()) -> Any:
+    """Plantilla Excel del importador masivo (plantilla_inventario_fire_station.xlsx).
+    SOLO ADMIN, igual que la importación: un no administrador no la genera."""
+    from app.services.inventario_importador import generar_plantilla
+
+    exigir_admin(rol, operador_id)
+    return generar_plantilla(ruta, ubicaciones)
+
+
 def _fecha(texto: Optional[str]) -> Optional[datetime]:
     return datetime.fromisoformat(texto).astimezone(TZ_CUARTEL) if texto else None
 
@@ -261,11 +271,13 @@ class Sububicacion:
     nombre: str
     orden: int
     activo: bool
+    codigo: Optional[str] = None     # QR propio del cajón (A1-S01), lo asigna la base
 
 
 def sububicacion_desde_fila(fila: Dict[str, Any]) -> Sububicacion:
     return Sububicacion(id=str(fila["id"]), ubicacion_id=str(fila["ubicacion_id"]), nombre=fila.get("nombre") or "",
-                        orden=int(fila.get("orden") or 100), activo=bool(fila.get("activo", True)))
+                        orden=int(fila.get("orden") or 100), activo=bool(fila.get("activo", True)),
+                        codigo=fila.get("codigo") or None)
 
 
 @dataclass(frozen=True)
@@ -431,7 +443,8 @@ class InventarioCliente(ClienteSupabaseRest):
         return [ubicacion_desde_fila(f) for f in self._pedir("GET", "vw_inventario_ubicaciones", params=params) or []]
 
     def listar_sububicaciones(self, incluir_bajas: bool = False) -> List[Sububicacion]:
-        params = {"select": "id,ubicacion_id,nombre,orden,activo", "order": "orden.asc,nombre.asc"}
+        # "*": incluye `codigo` (QR propio) cuando la base ya tiene la columna.
+        params = {"select": "*", "order": "orden.asc,nombre.asc"}
         if not incluir_bajas:
             params["activo"] = "is.true"
         return [sububicacion_desde_fila(f) for f in self._pedir("GET", "inventario_sububicaciones", params=params) or []]

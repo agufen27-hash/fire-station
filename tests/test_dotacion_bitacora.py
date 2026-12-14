@@ -63,8 +63,15 @@ def test_jefe_y_chofer_de_la_misma_dotacion_es_valido():
     assert personas_repetidas([_dotacion(1, chofer=10, jefe=10)], {"apresto": []}) == []
 
 
+def test_jefe_de_una_dotacion_y_chofer_de_otra_es_valido():
+    unidades = [_dotacion(1, chofer=10, jefe=11), _dotacion(2, chofer=12, jefe=10)]
+    assert personas_repetidas(unidades, {"apresto": []}) == []
+
+
 @pytest.mark.parametrize("unidades, base", [
-    ([_dotacion(1, chofer=10, jefe=11), _dotacion(2, chofer=12, jefe=10)], {"apresto": []}),  # otra dotación
+    ([_dotacion(1, chofer=10, jefe=11), _dotacion(2, chofer=10, jefe=12)], {"apresto": []}),  # chofer de dos
+    ([_dotacion(1, chofer=11, jefe=10), _dotacion(2, chofer=12, jefe=10)], {"apresto": []}),  # Jefe de dos
+    ([_dotacion(1, chofer=10, jefe=10), _dotacion(2, chofer=10, jefe=12)], {"apresto": []}),  # tres roles
     ([_dotacion(1, chofer=10, jefe=10, bomberos=[10])], {"apresto": []}),                    # además embarcado
     ([_dotacion(1, chofer=10, jefe=10)], {"operador_1": 10, "apresto": []}),                 # además en base
     ([_dotacion(1, chofer=10, bomberos=[10])], {"apresto": []}),                             # chofer + embarcado
@@ -88,6 +95,31 @@ def test_panel_no_marca_conflicto_jefe_chofer_pero_si_embarcado(panel, padron):
     panel.revisar_conflictos()
     assert fila.selector.property("invalido") is True
     assert not u1.label_conflicto.isHidden()
+
+
+def test_panel_admite_jefe_de_una_dotacion_y_chofer_de_otra(panel, padron):
+    persona, otro = padron[0].id_ruba, padron[1].id_ruba
+    u1, u2 = panel.agregar_unidad(), panel.agregar_unidad()
+    u1.selector_jefe.set_id_ruba(persona)
+    u2.selector_chofer.set_id_ruba(persona)
+    u2.selector_jefe.set_id_ruba(otro)
+    panel.revisar_conflictos()
+    assert u2.selector_chofer.property("invalido") is not True
+    assert u1.label_conflicto.isHidden() and u2.label_conflicto.isHidden()
+    assert personas_repetidas(panel.datos(), {"apresto": []}) == []
+
+    u2.selector_jefe.set_id_ruba(persona)           # Jefe de dos dotaciones: no
+    panel.revisar_conflictos()
+    assert u2.selector_jefe.property("invalido") is True
+
+
+def test_ruba_chofer_de_otra_dotacion_que_es_encargado_figura_una_vez():
+    p = PersonaRuba("PÉREZ", "Juan", id_ruba=10)
+    otro = PersonaRuba("GÓMEZ", "Ana", id_ruba=11)
+    vehiculos, bomberos = aplanar_unidades([UnidadServicio(4326, chofer=otro, jefe=p),
+                                            UnidadServicio(4327, chofer=p, jefe=otro)])
+    assert [v.chofer for v in vehiculos] == [otro, p]
+    assert [(b.persona.id_ruba, b.encargado) for b in bomberos] == [(11, False), (10, True)]
 
 
 def test_ruba_jefe_que_tambien_es_chofer_queda_como_encargado():

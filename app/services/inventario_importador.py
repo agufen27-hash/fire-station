@@ -19,6 +19,11 @@ Flujo:
      que vuelve a validar y escribe todo en UNA transacción (si una fila falla
      no queda nada a medias) y deja la carga en la auditoría con el operador.
 
+Plantilla vacía para completar: `generar_plantilla` (plantilla_inventario_fire_station.xlsx,
+SOLO ADMIN como la importación): hoja «inventario» con los encabezados y las
+instrucciones (columna H), hoja «ejemplos» con filas de referencia y hoja
+«ubicaciones» con las ubicaciones vigentes. Solo se importa la hoja «inventario».
+
 Las ubicaciones que no existen se crean con un código corto (el prefijo que ya
 usan sus códigos en la planilla, ej. "M250", o las iniciales del nombre) y
 tipo MOVIL, salvo que el nombre indique un depósito / cuartel.
@@ -55,6 +60,27 @@ _RE_CANTIDAD = re.compile(r"\s*\(\s*x\s*(\d{1,6})\s*\)\s*$", re.IGNORECASE)
 _RE_DEPOSITO = re.compile(r"dep[oó]sito|cuartel|pa[ñn]ol|almac[eé]n", re.IGNORECASE)
 MAX_ERRORES_MOSTRADOS = 15
 MAX_FILAS = 5000
+NOMBRE_PLANTILLA = "plantilla_inventario_fire_station.xlsx"
+ENCABEZADOS_PLANTILLA = ("ubicacion_principal", "sub_ubicacion", "codigo_correlativo", "descripcion_item",
+                         "numero_serie", "categoria_activo")
+EJEMPLOS_PLANTILLA = (
+    ("MAN TGM-250", "Cabina delantera", "", "Handy Yaesu FT-270 (x2)", "", "Comunicaciones"),
+    ("MAN TGM-250", "Cajón N° 5", "", "Hacha de bombero", "", "Herramienta"),
+    ("Autobomba 1", "Bolso de Trauma", "A1-12", "Collar cervical adulto (x3)", "", "Medicina"),
+    ("Cuartel Central - Depósito", "Estantería ERA", "", "Equipo autónomo MSA G1", "MSA-123456", "EPP"),
+    ("Cuartel Central - Depósito", "Pañol", "DAF-C1.1", "Motosierra Stihl MS 382", "1234567", "Equipamiento"),
+)
+INSTRUCCIONES_PLANTILLA = (
+    "INSTRUCCIONES — no escribir de la G en adelante (no se importa)",
+    "1 fila por ítem, desde la fila 2. No modificar la fila 1.",
+    "ubicacion_principal (obligatoria): móvil o depósito, ej. «MAN TGM-250». Ver hoja «ubicaciones».",
+    "sub_ubicacion (obligatoria): cajón, bolso o estante, ej. «Cajón N° 5».",
+    "codigo_correlativo (opcional): vacío = próximo número de la ubicación (A1-01, A1-02…).",
+    "descripcion_item (obligatoria): «(xN)» al final = cantidad, ej. «Handy (x2)».",
+    "numero_serie (opcional).",
+    f"categoria_activo (obligatoria): {NOMBRES_CATEGORIAS}.",
+    "Todo o nada: si una fila tiene un error no se importa ninguna. Ejemplos en la hoja «ejemplos».",
+)
 
 
 class PlanillaInvalida(ValueError):
@@ -272,6 +298,50 @@ def leer_planilla(ruta: Path | str) -> PlanImportacion:
     plan = PlanImportacion(archivo=ruta.name, huella=huella_archivo(ruta), filas=validas)
     plan.ubicaciones = proponer_ubicaciones(plan.filas)
     return plan
+
+
+def generar_plantilla(ruta: Path | str, ubicaciones: Iterable[tuple] = ()) -> Path:
+    """Escribe la plantilla vacía del importador. `ubicaciones`: (código, nombre, tipo)
+    vigentes, para la hoja de referencia. La guarda de rol la hace quien la llama
+    (InventarioCliente.exigir_admin / la página de Inventario)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    negrita = Font(bold=True)
+    relleno = PatternFill("solid", fgColor="FFE5E5")
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = HOJA
+    hoja.append(list(ENCABEZADOS_PLANTILLA))
+    for celda in hoja[1]:
+        celda.font, celda.fill = negrita, relleno
+    for fila, texto in enumerate(INSTRUCCIONES_PLANTILLA, start=1):
+        hoja.cell(row=fila, column=ULTIMA_COLUMNA + 2, value=texto).font = negrita if fila == 1 else Font(italic=True)
+    for letra, ancho in zip("ABCDEFGH", (30, 24, 20, 44, 18, 20, 3, 90)):
+        hoja.column_dimensions[letra].width = ancho
+    hoja.freeze_panes = "A2"
+
+    ejemplos = libro.create_sheet("ejemplos")
+    ejemplos.append(list(ENCABEZADOS_PLANTILLA))
+    for celda in ejemplos[1]:
+        celda.font = negrita
+    for fila in EJEMPLOS_PLANTILLA:
+        ejemplos.append(list(fila))
+    for letra, ancho in zip("ABCDEF", (30, 24, 20, 44, 18, 20)):
+        ejemplos.column_dimensions[letra].width = ancho
+
+    referencia = libro.create_sheet("ubicaciones")
+    referencia.append(["codigo", "ubicacion_principal (copiar tal cual)", "tipo"])
+    for celda in referencia[1]:
+        celda.font = negrita
+    for codigo, nombre, tipo in ubicaciones:
+        referencia.append([codigo, nombre, tipo])
+    for letra, ancho in zip("ABC", (12, 40, 16)):
+        referencia.column_dimensions[letra].width = ancho
+
+    ruta = Path(ruta)
+    libro.save(ruta)
+    return ruta
 
 
 def proponer_ubicaciones(filas: Sequence[FilaImportacion]) -> List[UbicacionPropuesta]:

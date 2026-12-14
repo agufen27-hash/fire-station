@@ -543,6 +543,7 @@ class MainWindow(QMainWindow):
         atajo.activated.connect(self._escanear_qr)
         self._pagina_inventario.ficha_solicitada.connect(self._abrir_activo_por_codigo)
         self._pagina_inventario.escaneo_solicitado.connect(self._escanear_qr)
+        self._pagina_mantenimiento.lugar_solicitado.connect(self._mostrar_lugar_escaneado)
 
     def _escanear_qr(self) -> None:
         from app.ui.qr_escaner import pedir_codigo_qr
@@ -555,6 +556,13 @@ class MainWindow(QMainWindow):
         theme.set_tono(self.statusBar(), "info")
         self.statusBar().showMessage(f"🔳 Código leído: {codigo}", 5000)
         self._pagina_mantenimiento.abrir_por_codigo(codigo)
+
+    def _mostrar_lugar_escaneado(self, resolucion) -> None:
+        """QR de un cajón (A1-S01) o de una ubicación: Inventario filtrado en ese lugar."""
+        tipo = "Cajón" if resolucion.sububicacion_id else "Ubicación"
+        self._ir_a_pagina(IDX_INVENTARIO)
+        self._pagina_inventario.mostrar_lugar(resolucion.ubicacion_id, resolucion.sububicacion_id,
+                                              f"{tipo} {resolucion.codigo} · {resolucion.titulo}")
 
     def _crear_barra_institucional(self) -> QFrame:
         barra = QFrame(self)

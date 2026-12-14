@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.services.qr_service import decodificador_disponible, decodificar_qimage, normalizar_codigo
+from app.services.qr_service import codigo_o_serie, decodificador_disponible, decodificar_qimage, normalizar_codigo
 from app.ui import theme
 
 # Una persona tipea a ~100-250 ms por tecla; una pistola, a < 30 ms.
@@ -134,7 +134,7 @@ class DialogoEscanearQr(QDialog):
         layout.addWidget(ayuda)
 
         self.campo = QLineEdit(self)
-        self.campo.setPlaceholderText("Código QR del activo…")
+        self.campo.setPlaceholderText("Código QR (A1-07), cajón (A1-S01) o N° de serie…")
         self.campo.setMinimumHeight(40)
         fuente = self.campo.font()
         fuente.setPointSize(fuente.pointSize() + 4)
@@ -174,9 +174,10 @@ class DialogoEscanearQr(QDialog):
     # -- Texto / pistola ----------------------------------------------------------
 
     def _aceptar_texto(self) -> None:
-        codigo = normalizar_codigo(self.campo.text())
+        codigo = codigo_o_serie(self.campo.text())   # a mano también vale el N° de serie del cilindro
         if not codigo:
-            self._estado("Eso no parece un código de activo (letras, números, guiones y puntos; ej. A1-07 o DAF-C1.1).", "error")
+            self._estado("Eso no parece un código de activo (letras, números, guiones y puntos; ej. A1-07, "
+                         "A1-S01 o el N° de serie de un cilindro).", "error")
             self.campo.selectAll()
             return
         self._aceptar(codigo)

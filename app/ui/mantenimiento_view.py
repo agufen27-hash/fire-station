@@ -13,9 +13,12 @@ Página "Mantenimiento" del escritorio: checklists preventivos por cadencia.
     firmar, si el ítem va a quedar fuera de servicio. Firma el operador
     identificado (chip 👤); sin operador no se puede registrar.
   * "Historial" (supervisión: quién revisó qué y cuándo, con el detalle) y
-    "Plantillas" (las tareas; alta / edición / desactivación solo ADMIN).
+    el menú "⚙️ Gestión ▾": Plantillas de tareas (alta / edición /
+    desactivación solo ADMIN), Semáforos (solo ADMIN), "⬇️ Descargar
+    plantilla CSV" e "📥 Importar CSV de tareas" (solo ADMIN: el resto no ve
+    la opción). "🏷️ QR" abre el Generador de QR (app/ui/qr_generador.py).
     En Plantillas: "⬇️ Descargar plantilla CSV" (encabezados, tareas actuales
-    o ejemplos y unidades vigentes) y "📥 Importar tareas CSV" (solo ADMIN,
+    o ejemplos y unidades vigentes) y "📥 Importar CSV de tareas" (solo ADMIN,
     todo o nada, actualiza por ID: app/services/mantenimiento_csv.py).
   * Semáforo 🟢🟡🔴 por días desde la última revisión (umbrales editables por
     un ADMIN en "🚦 Semáforos"; de fábrica SEMANAL 🟡 5-7 / 🔴 > 7 y MENSUAL
@@ -35,7 +38,7 @@ from html import escape
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -53,6 +56,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -628,7 +632,7 @@ class DialogoPlantillas(QDialog, _ConTareas):
         self.boton_editar.setObjectName("botonPrimarioAzul")
         self.boton_desactivar = QPushButton("⛔ Desactivar", self)
         self.boton_desactivar.setObjectName("botonLimpiar")
-        self.boton_importar_csv = QPushButton("📥 Importar tareas CSV", self)
+        self.boton_importar_csv = QPushButton("📥 Importar CSV de tareas", self)
         self.boton_importar_csv.setObjectName("botonPrimarioAzul")
         self.boton_importar_csv.setToolTip("Alta y actualización de tareas por unidad desde un CSV "
                                            "(todo o nada; actualiza por ID sin perder el historial).")
@@ -751,8 +755,16 @@ class DialogoPlantillas(QDialog, _ConTareas):
         self.boton_plantilla_csv.setEnabled(False)
 
         def al_fallar(msg: str) -> None:
+            # Sin nube igual sirve: encabezados exactos + filas de ejemplo (sin las unidades vigentes).
             self.boton_plantilla_csv.setEnabled(True)
-            QMessageBox.warning(self, "No se pudo generar la plantilla", msg)
+            if QMessageBox.question(
+                    self, "No se pudieron leer las unidades",
+                    f"{msg}\n\n¿Guardar igual la plantilla con los 12 encabezados y filas de ejemplo? "
+                    "Antes de importarla completá la columna Unidad con unidades vigentes.") \
+                    == QMessageBox.StandardButton.Yes:
+                from app.services.mantenimiento_csv import generar_plantilla
+
+                self._guardar_plantilla(ruta, generar_plantilla([]))
 
         self._ejecutar(lambda: self._cliente_factory().plantilla_csv(),
                        lambda datos: self._guardar_plantilla(ruta, datos), al_fallar)
@@ -1398,7 +1410,24 @@ class DialogoSemaforos(QDialog, _ConTareas):
 # Página
 # =============================================================================
 
+def resolver_y_cargar(cliente: Any, codigo: str) -> Any:
+    """En el hilo de la tarea: resuelve el código (ítem, cajón, ubicación o N° de
+    serie ERA) y, si apunta a un activo, trae su ficha. Un cliente sin
+    `resolver_codigo` (pruebas) busca directo por código."""
+    resolver = getattr(cliente, "resolver_codigo", None)
+    if resolver is None:
+        return cliente.ficha_por_codigo(codigo)
+    resolucion = resolver(codigo)
+    if resolucion.es_lugar:
+        return resolucion
+    return cliente.ficha_por_codigo(resolucion.item_codigo)
+
+
 class PaginaMantenimiento(QWidget, _ConTareas):
+    # Código de un cajón (A1-S01) o de una ubicación sin vehículo: MainWindow muestra
+    # el Inventario filtrado en ese lugar (ResolucionQr).
+    lugar_solicitado = Signal(object)
+
     def __init__(self, parent: Optional[QWidget] = None,
                  cliente_factory: Callable[[], MantenimientoCliente] = MantenimientoCliente) -> None:
         super().__init__(parent)
@@ -1521,30 +1550,41 @@ class PaginaMantenimiento(QWidget, _ConTareas):
         self.boton_historial = QPushButton("📜 Historial", contenido)
         self.boton_historial.setObjectName("botonLimpiar")
         self.boton_historial.clicked.connect(self._abrir_historial)
-        self.boton_plantillas = QPushButton("⚙️ Plantillas", contenido)
-        self.boton_plantillas.setObjectName("botonLimpiar")
-        self.boton_plantillas.clicked.connect(self._abrir_plantillas)
         self.boton_era = QPushButton("🫁 Cilindros ERA", contenido)
         self.boton_era.setObjectName("botonLimpiar")
         self.boton_era.setToolTip("Recargas (presión inicial / final), prueba hidráulica y alta de cilindros")
         self.boton_era.clicked.connect(self.abrir_cilindros_era)
-        self.boton_semaforos = QPushButton("🚦 Semáforos", contenido)
-        self.boton_semaforos.setObjectName("botonLimpiar")
-        self.boton_semaforos.setToolTip("Días para 🟡 / 🔴 de cada cadencia (solo Administrador)")
-        self.boton_semaforos.clicked.connect(self._abrir_semaforos)
-        self.boton_configurar = QPushButton("🔑 Configurar conexión", contenido)
+        # Gestión agrupada en un menú: la barra no se satura ni corta textos.
+        self.boton_gestion = QPushButton("⚙️ Gestión ▾", contenido)
+        self.boton_gestion.setObjectName("botonLimpiar")
+        self.boton_gestion.setToolTip("Plantillas de tareas, semáforos y carga masiva por CSV")
+        menu = QMenu(self.boton_gestion)
+        self.boton_gestion.setMenu(menu)
+        self.accion_plantillas = menu.addAction("⚙️ Plantillas de tareas", self._abrir_plantillas)
+        self.accion_semaforos = menu.addAction("🚦 Semáforos (días 🟡 / 🔴)", self._abrir_semaforos)
+        menu.addSeparator()
+        self.accion_plantilla_csv = menu.addAction("⬇️ Descargar plantilla CSV", self.descargar_plantilla_csv)
+        self.accion_importar_csv = menu.addAction("📥 Importar CSV de tareas", self.importar_csv)
+        self.accion_importar_csv.setToolTip("Solo Administrador: todo o nada, validado contra las unidades vigentes")
+        self.boton_generador_qr = QPushButton("🏷️ QR", contenido)
+        self.boton_generador_qr.setObjectName("botonLimpiar")
+        self.boton_generador_qr.setToolTip("Generador de QR: unidades, cajones, ítems y cilindros ERA")
+        self.boton_generador_qr.clicked.connect(self.abrir_generador_qr)
+        self.boton_configurar = QPushButton("🔑 Conexión", contenido)
         self.boton_configurar.setObjectName("botonPrimarioAzul")
+        self.boton_configurar.setToolTip("Configurar la conexión con la nube de esta PC")
         self.boton_configurar.setVisible(False)
         self.boton_configurar.clicked.connect(self._configurar_conexion)
-        self.boton_refrescar = QPushButton("⟳ Actualizar", contenido)
+        self.boton_refrescar = QPushButton("⟳", contenido)
         self.boton_refrescar.setObjectName("botonHerramienta")
+        self.boton_refrescar.setToolTip("Actualizar desde la nube")
         self.boton_refrescar.clicked.connect(self.refrescar)
         self.boton_escanear = QPushButton("🔳 Escanear QR", contenido)
         self.boton_escanear.setObjectName("botonPrimarioAzul")
         self.boton_escanear.setToolTip("Pistola lectora, código a mano o cámara (Ctrl+K desde cualquier sección)")
         self.boton_escanear.clicked.connect(self.escanear)
-        for boton in (self.boton_completar, self.boton_escanear, self.boton_historial, self.boton_plantillas,
-                      self.boton_era, self.boton_semaforos):
+        for boton in (self.boton_completar, self.boton_escanear, self.boton_historial, self.boton_era,
+                      self.boton_gestion, self.boton_generador_qr):
             boton.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(boton)
         acciones.addStretch(1)
@@ -1770,9 +1810,13 @@ class PaginaMantenimiento(QWidget, _ConTareas):
         self.boton_completar.setToolTip("" if self._operador_id is not None else
                                         "Para firmar la revisión identificate con el chip 👤 de la barra superior.")
         self.boton_historial.setEnabled(not self._sin_credenciales)
-        self.boton_plantillas.setEnabled(not self._sin_credenciales)
         self.boton_era.setEnabled(not self._sin_credenciales)
-        self.boton_semaforos.setVisible(self._operador_id is not None and es_admin(self._rol))
+        admin = self._operador_id is not None and es_admin(self._rol)
+        for accion in (self.accion_plantillas, self.accion_importar_csv):
+            accion.setEnabled(not self._sin_credenciales)
+        # Importar y semáforos: SOLO ADMIN (el resto ni ve la opción).
+        self.accion_semaforos.setVisible(admin)
+        self.accion_importar_csv.setVisible(admin)
 
     # -- Acciones ---------------------------------------------------------------------
 
@@ -1849,9 +1893,17 @@ class PaginaMantenimiento(QWidget, _ConTareas):
                                     "Configurá la conexión con Supabase para buscar activos por QR.")
             return
         self._set_chip(f"🔳 Buscando {codigo}…", "neutro")
-        self._ejecutar(lambda: self._cliente_factory().ficha_por_codigo(codigo), self._abrir_ficha,
+        self._ejecutar(lambda: resolver_y_cargar(self._cliente_factory(), codigo), self._abrir_resultado,
                        lambda msg: (self._set_chip("🔳 Código no encontrado", "alerta", msg),
                                     QMessageBox.warning(self, f"Código {codigo}", msg)))
+
+    def _abrir_resultado(self, resultado: Any) -> None:
+        """Ficha (ítem / cilindro, también por N° de serie) o lugar (cajón / ubicación)."""
+        if isinstance(resultado, FichaActivo):
+            self._abrir_ficha(resultado)
+            return
+        self._set_chip(f"🔳 {resultado.codigo} · {resultado.titulo}"[:60], "ok")
+        self.lugar_solicitado.emit(resultado)
 
     def _abrir_ficha(self, ficha: FichaActivo) -> None:
         self._set_chip(f"🔳 {ficha.item.codigo_qr}", "ok")
@@ -1916,8 +1968,27 @@ class PaginaMantenimiento(QWidget, _ConTareas):
         DialogoHistorial(self._cliente_factory, self.item_seleccionado(), self).exec()
 
 
-    def _abrir_plantillas(self) -> None:
+    def _abrir_plantillas(self, accion: Optional[Callable[["DialogoPlantillas"], None]] = None) -> None:
         dialogo = DialogoPlantillas(self._cliente_factory, self._operador_id, self._rol, self)
+        if accion is not None:
+            QTimer.singleShot(0, lambda: accion(dialogo))
         dialogo.exec()
         if dialogo.cambio:
             self.refrescar()
+
+    def descargar_plantilla_csv(self) -> None:
+        """Atajo del menú ⚙️ Gestión: abre Plantillas y pide dónde guardar el CSV."""
+        self._abrir_plantillas(lambda d: d.descargar_plantilla_csv())
+
+    def importar_csv(self) -> None:
+        """Atajo del menú ⚙️ Gestión (SOLO ADMIN): abre Plantillas e importa el CSV."""
+        if self._operador_id is None or not es_admin(self._rol):
+            QMessageBox.warning(self, "Permiso insuficiente",
+                                "Importar tareas desde CSV requiere rol Administrador. Identificate con el chip 👤.")
+            return
+        self._abrir_plantillas(lambda d: d.importar_csv())
+
+    def abrir_generador_qr(self) -> None:
+        from app.ui.qr_generador import abrir_generador_qr
+
+        abrir_generador_qr(self)

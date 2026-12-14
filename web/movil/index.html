@@ -311,8 +311,8 @@ function pantallaInicio(aviso) {
       ${aviso ? `<div class="aviso error">${esc(aviso)}</div>` : ""}
       <button class="primario" type="button" id="btnQr">📷 Escanear QR de la unidad o del tubo</button>
       <form id="formCodigo">
-        <label for="codigo">…o escribí el código de la etiqueta</label>
-        <div class="fila"><input id="codigo" placeholder="A1, A1-07, DEP-03" autocapitalize="characters" maxlength="40">
+        <label for="codigo">…o escribí el código de la etiqueta o el N° de serie del cilindro</label>
+        <div class="fila"><input id="codigo" placeholder="A1, A1-07, A1-S01 o N° de serie" autocapitalize="characters" maxlength="40">
         <button class="secundario" type="submit" style="flex:0 0 96px;margin-top:0">Abrir</button></div>
       </form>
     </div>`;
@@ -384,12 +384,14 @@ async function abrirCodigo(codigo) {
   }
   panelActual = r;
   const url = new URL(location.href);
-  url.searchParams.set("c", r.item?.codigo_qr || r.ubicacion?.codigo || codigo);
+  url.searchParams.set("c", codigoDelPanel(r) || codigo);
   history.replaceState(null, "", url);
   mostrarPanel(r);
 }
 
-const recargarPanel = () => abrirCodigo(panelActual.item?.codigo_qr || panelActual.ubicacion?.codigo);
+// Ítem / cilindro / vehículo > cajón (A1-S01) > ubicación.
+const codigoDelPanel = (p) => p.item?.codigo_qr || p.sububicacion?.codigo || p.ubicacion?.codigo;
+const recargarPanel = () => abrirCodigo(codigoDelPanel(panelActual));
 
 // ---------------------------------------------------------------- Paneles
 function mostrarPanel(p) {
@@ -400,6 +402,7 @@ function mostrarPanel(p) {
     enlazarControl(p.control);
     return;
   }
+  if (p.tipo === "SUBUBICACION") return mostrarCajon(p);
   const it = p.item;
   $("#titulo").textContent = `${it.codigo_qr} · ${it.nombre}`;
   const ev = p.evaluacion || {};
@@ -436,10 +439,32 @@ function mostrarPanel(p) {
   enlazarPreventivos(p);
 }
 
-function tarjetaControl(c) {
+// Cajón / bolso escaneado (QR propio A1-S01): sus ítems y el control de la unidad empezando por él.
+function mostrarCajon(p) {
+  const s = p.sububicacion, u = p.ubicacion;
+  $("#titulo").textContent = `${s.codigo} · ${s.nombre}`;
+  const novedades = p.items.filter((i) => i.ultimo_estado).length;
+  app.innerHTML = `
+    <div class="tarjeta">
+      <h2>${esc(s.nombre)}</h2>
+      <div class="suave"><span class="codigo">${esc(s.codigo)}</span> · ${esc(u.codigo)} · ${esc(u.nombre)}</div>
+      <p class="suave">${p.items.length} ítem(s) en este cajón${novedades ? ` · <b>${novedades} con novedad</b>` : ""}</p>
+      ${p.items.map((i) => `
+        <button class="item" type="button" data-codigo="${esc(i.codigo_qr)}" style="width:100%;text-align:left">
+          <b><span class="codigo">${esc(i.codigo_qr)}</span> ${esc(i.nombre)}</b>${i.cantidad > 1 ? ` <span class="suave">× ${i.cantidad}</span>` : ""}
+          ${chip(i.estado_item)}
+          ${i.ultimo_estado ? `<div class="aviso error">Novedad: ${esc(legible(i.ultimo_estado === "DANADO" ? "Dañado" : "Faltante"))}${i.ultima_observacion ? " — " + esc(i.ultima_observacion) : ""}</div>` : ""}
+        </button>`).join("") || `<p class="suave">El cajón está vacío.</p>`}
+    </div>
+    ${tarjetaControl(p.control, "Control de inventario (empieza por este cajón)")}`;
+  app.querySelectorAll("[data-codigo]").forEach((b) => (b.onclick = () => abrirCodigo(b.dataset.codigo)));
+  enlazarControl(p.control, s.id);
+}
+
+function tarjetaControl(c, titulo = "Control de inventario de la unidad") {
   if (!c) return "";
   return `<div class="tarjeta">
-    <h3>Control de inventario de la unidad</h3>
+    <h3>${esc(titulo)}</h3>
     <p><span class="punto ${esc(c.semaforo)}"></span>${chip(c.estado)}
       <span class="suave"> · ${c.ultimo_control ? `último ${esc(fecha(c.ultimo_control))} (${esc(c.ultimo_responsable || "—")})` : "nunca controlado"}
       · ${c.items_a_controlar} ítems · ${esc((FRECUENCIAS[c.frecuencia_control] || "").toLowerCase())}</span></p>
@@ -447,9 +472,9 @@ function tarjetaControl(c) {
     <button class="primario" type="button" id="btnControl" ${c.items_a_controlar ? "" : "disabled"}>📋 Hacer control de inventario</button>
   </div>`;
 }
-function enlazarControl(c) {
+function enlazarControl(c, primerCajon = null) {
   const b = $("#btnControl");
-  if (b) b.onclick = () => pantallaControl(c.ubicacion_id);
+  if (b) b.onclick = () => pantallaControl(c.ubicacion_id, primerCajon);
 }
 
 function tarjetaEra(p) {
@@ -556,11 +581,13 @@ function pantallaChecklist(p, frecuencia) {
 }
 
 // ---------------------------------------------------------------- Control de inventario
-async function pantallaControl(ubicacionId) {
+async function pantallaControl(ubicacionId, primerCajon = null) {
   barra("");
   app.innerHTML = `<div class="tarjeta"><p class="suave">Cargando el inventario de la unidad…</p></div>`;
   const pl = await api(`/control?u=${encodeURIComponent(ubicacionId)}`);
   if (!pl.ok) return pantallaInicio(mensaje(pl));
+  // Escaneado desde un cajón: ese grupo va primero (el control sigue siendo de toda la unidad).
+  if (primerCajon) pl.grupos.sort((a, b) => (b.sububicacion_id === primerCajon) - (a.sububicacion_id === primerCajon));
   const items = pl.grupos.flatMap((g) => g.items);
   const resp = {}; const obs = {}; const estado = {};
   $("#titulo").textContent = `${pl.ubicacion.codigo} · Control de inventario`;
@@ -569,7 +596,7 @@ async function pantallaControl(ubicacionId) {
       <p class="suave">${esc(pl.ubicacion.nombre)} · Verificá ítem por ítem. Este control NO modifica el inventario:
       las novedades le llegan al administrador.</p>
       <div class="progreso"><div id="prog" style="width:0%"></div></div></div>
-    ${pl.grupos.map((g) => `<div class="tarjeta"><h3>${esc(g.sububicacion)}</h3>${g.items.map((i) => `
+    ${pl.grupos.map((g) => `<div class="tarjeta"><h3>${esc(g.sububicacion)}${g.sububicacion_codigo ? ` <span class="codigo">${esc(g.sububicacion_codigo)}</span>` : ""}</h3>${g.items.map((i) => `
       <div class="item" data-item="${esc(i.item_id)}">
         <b><span class="codigo">${esc(i.codigo_qr)}</span> ${esc(i.nombre)}</b>${i.cantidad > 1 ? ` <span class="suave">× ${i.cantidad}</span>` : ""}
         ${i.ultimo_estado ? `<div class="aviso error">Novedad anterior: ${esc(legible(i.ultimo_estado === "DANADO" ? "Dañado" : "Faltante"))}${i.ultima_observacion ? " — " + esc(i.ultima_observacion) : ""}</div>` : ""}

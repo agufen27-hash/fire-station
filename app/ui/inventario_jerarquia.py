@@ -255,7 +255,10 @@ class DialogoUbicaciones(QDialog, _ConTareas):
             nodo.setData(0, Qt.ItemDataRole.UserRole, ("U", u.id))
             self.arbol.addTopLevelItem(nodo)
             for s in self._jerarquia.subs_de(u.id):
-                hijo = QTreeWidgetItem([f"   {s.nombre}", "Sub-ubicación", "", ""])
+                rotulo = f"   {s.nombre}" + (f"  ·  {s.codigo}" if s.codigo else "")
+                hijo = QTreeWidgetItem([rotulo, "Sub-ubicación", "", ""])
+                if s.codigo:
+                    hijo.setToolTip(0, f"QR propio del cajón: {s.codigo} (al escanearlo se abre este cajón)")
                 hijo.setData(0, Qt.ItemDataRole.UserRole, ("S", s.id))
                 nodo.addChild(hijo)
                 if s.id == seleccionar:

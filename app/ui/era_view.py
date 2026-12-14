@@ -479,7 +479,12 @@ class DialogoCilindrosEra(QDialog, _ConTareas):
         self.boton_editar = QPushButton("✏️ Editar", self)
         self.boton_editar.setObjectName("botonLimpiar")
         self.boton_editar.clicked.connect(lambda: self._editar(self.seleccionado()))
-        for b in (self.boton_recarga, self.boton_escanear, self.boton_historial, self.boton_nuevo, self.boton_editar):
+        self.boton_qr = QPushButton("🏷️ QR", self)
+        self.boton_qr.setObjectName("botonLimpiar")
+        self.boton_qr.setToolTip("Generador de QR de los cilindros (código + N° de serie), en PDF, impresora o PNG")
+        self.boton_qr.clicked.connect(self._abrir_generador_qr)
+        for b in (self.boton_recarga, self.boton_escanear, self.boton_historial, self.boton_nuevo, self.boton_editar,
+                  self.boton_qr):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(b)
         acciones.addStretch(1)
@@ -620,6 +625,12 @@ class DialogoCilindrosEra(QDialog, _ConTareas):
         if dialogo.exec() == QDialog.DialogCode.Accepted and dialogo.resultado is not None:
             informar_recarga(self, cilindro, dialogo.resultado)
             self.refrescar()
+
+    def _abrir_generador_qr(self) -> None:
+        from app.services.qr_service import TIPO_ERA
+        from app.ui.qr_generador import abrir_generador_qr
+
+        abrir_generador_qr(self, tipo_inicial=TIPO_ERA)
 
     def _historial(self) -> None:
         c = self.seleccionado()

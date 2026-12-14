@@ -1,4 +1,4 @@
--- Pruebas de 20261211150000_mantenimiento_tareas_csv (importación de tareas desde CSV).
+-- Pruebas de 20261214200305_mantenimiento_tareas_csv (importación de tareas desde CSV).
 -- Corren en PGlite con tools/pglite_migraciones/run.mjs, DESPUÉS de las otras pruebas
 -- (el estado se acumula): usan ubicaciones propias con códigos TM*/TC*.
 

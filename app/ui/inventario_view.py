@@ -14,15 +14,22 @@ Supabase (vehículos, herramientas, equipos de protección respiratoria, EPP...)
 
 Jerarquía: Ubicación (Autobomba 1 · A1) › Sub-ubicación (Cajón N° 5) › ítem
 con numeración correlativa automática (A1-01, A1-02…). "🗂️ Ubicaciones" abre
-el árbol con su ABM (solo ADMIN). "🕓 Historial" muestra la auditoría
-inalterable (quién cambió qué y cuándo) y "📋 Controles" los controles de
+el árbol con su ABM (solo ADMIN). "📚 Registros ▾" agrupa el Historial
+(auditoría inalterable: quién cambió qué y cuándo) y los Controles de
 inventario hechos desde el celular, que NUNCA modifican el stock: dejan
 novedades para que el ADMIN las resuelva desde acá.
 
-Códigos QR: miniatura en la grilla, "🔳 Ver QR" (guardar / imprimir la
-etiqueta), "🏷️ Etiquetas QR" (PDF A4 con todos los ítems filtrados, para
-rotular) y "📋 Ficha y checklists" / "🔳 Escanear QR", que abren la ficha del
-activo en Mantenimiento (señal `ficha_solicitada`, la conecta MainWindow).
+Códigos QR: miniatura en la grilla y el menú "🏷️ QR ▾": Ver QR del ítem
+(guardar / imprimir la etiqueta), Etiquetas de la grilla (PDF A4 con los ítems
+filtrados) y el Generador de QR (unidades, cajones, ítems y cilindros ERA:
+app/ui/qr_generador.py). "📋 Ficha" / "🔳 Escanear" abren la ficha del activo
+en Mantenimiento (señal `ficha_solicitada`, la conecta MainWindow).
+
+"📊 Excel ▾" (SOLO ADMIN: el resto no lo ve): descargar la plantilla
+plantilla_inventario_fire_station.xlsx e importar desde Excel (todo o nada).
+
+Los textos de la barra son cortos y las acciones secundarias van en menús
+desplegables para que nada se corte con "…" en pantallas de 1366 px.
 
 Toda llamada a la nube corre en un TareaSupabase (QThread).
 """
@@ -39,6 +46,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -47,6 +55,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -264,6 +273,8 @@ class PaginaInventario(QWidget):
         self._sin_credenciales = False
         self._aviso_pendiente: Optional[str] = None
         self._seleccionar_tras_carga: Optional[str] = None
+        # Lugar escaneado (cajón A1-S01 o ubicación): (ubicacion_id, sububicacion_id, rótulo).
+        self._filtro_lugar: Optional[tuple] = None
 
         self._timer = QTimer(self)
         self._timer.setInterval(INTERVALO_REFRESCO_MS)
@@ -373,47 +384,52 @@ class PaginaInventario(QWidget):
         self.boton_ubicaciones.setObjectName("botonLimpiar")
         self.boton_ubicaciones.setToolTip("Ubicaciones y sub-ubicaciones (móviles, cajones, bolsos…)")
         self.boton_ubicaciones.clicked.connect(self._abrir_ubicaciones)
-        self.boton_auditoria = QPushButton("🕓 Historial", contenido)
-        self.boton_auditoria.setObjectName("botonLimpiar")
-        self.boton_auditoria.setToolTip("Auditoría inalterable de cambios (del ítem seleccionado o de todo)")
-        self.boton_auditoria.clicked.connect(self._abrir_auditoria)
-        self.boton_controles = QPushButton("📋 Controles", contenido)
-        self.boton_controles.setObjectName("botonLimpiar")
-        self.boton_controles.setToolTip("Controles de inventario hechos desde el celular y sus novedades")
-        self.boton_controles.clicked.connect(self._abrir_controles)
         self.label_solo_lectura = QLabel(
             "🔒 Modo consulta. Para dar de alta, editar o dar de baja, identificate como Administrador "
             "(chip 👤 de la barra superior).", contenido)
         self.label_solo_lectura.setObjectName("ayudaSeccion")
         self.label_solo_lectura.setWordWrap(True)
-        self.check_bajas = QCheckBox("Mostrar dados de baja", contenido)
+        self.check_bajas = QCheckBox("Ver bajas", contenido)
+        self.check_bajas.setToolTip("Mostrar también los ítems dados de baja")
         self.check_bajas.toggled.connect(lambda _=False: self.refrescar())
-        self.boton_configurar = QPushButton("🔑 Configurar conexión", contenido)
+        self.boton_configurar = QPushButton("🔑 Conexión", contenido)
         self.boton_configurar.setObjectName("botonPrimarioAzul")
+        self.boton_configurar.setToolTip("Configurar la conexión con la nube de esta PC")
         self.boton_configurar.setVisible(False)
         self.boton_configurar.clicked.connect(self._configurar_conexion)
-        self.boton_refrescar = QPushButton("⟳ Actualizar", contenido)
+        self.boton_refrescar = QPushButton("⟳", contenido)
         self.boton_refrescar.setObjectName("botonHerramienta")
+        self.boton_refrescar.setToolTip("Actualizar desde la nube")
         self.boton_refrescar.clicked.connect(self.refrescar)
         for boton in (self.boton_nuevo, self.boton_editar, self.boton_baja):
             boton.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(boton)
-        self.boton_ficha = QPushButton("📋 Ficha y checklists", contenido)
+        self.boton_ficha = QPushButton("📋 Ficha", contenido)
         self.boton_ficha.setObjectName("botonLimpiar")
+        self.boton_ficha.setToolTip("Ficha del ítem con sus checklists de mantenimiento")
         self.boton_ficha.clicked.connect(self._pedir_ficha)
-        self.boton_qr = QPushButton("🔳 Ver QR", contenido)
-        self.boton_qr.setObjectName("botonLimpiar")
-        self.boton_qr.clicked.connect(self._ver_qr)
-        self.boton_etiquetas = QPushButton("🏷️ Etiquetas QR", contenido)
-        self.boton_etiquetas.setObjectName("botonLimpiar")
-        self.boton_etiquetas.setToolTip("PDF A4 con las etiquetas de los ítems que muestra la grilla (filtros incluidos)")
-        self.boton_etiquetas.clicked.connect(self._exportar_etiquetas)
         self.boton_escanear = QPushButton("🔳 Escanear", contenido)
         self.boton_escanear.setObjectName("botonHerramienta")
         self.boton_escanear.setToolTip("Pistola lectora, código a mano o cámara (Ctrl+K)")
         self.boton_escanear.clicked.connect(self.escaneo_solicitado.emit)
-        for boton in (self.boton_ficha, self.boton_qr, self.boton_etiquetas, self.boton_ubicaciones,
-                      self.boton_auditoria, self.boton_controles):
+
+        # Subsecciones en menús desplegables: la barra no se satura ni corta textos.
+        self.boton_menu_qr, menu_qr = _boton_menu("🏷️ QR ▾", contenido)
+        self.accion_qr = menu_qr.addAction("🔳 Ver QR del ítem", self._ver_qr)
+        self.accion_etiquetas = menu_qr.addAction("🏷️ Etiquetas de la grilla (PDF)", self._exportar_etiquetas)
+        self.accion_etiquetas.setToolTip("PDF A4 con las etiquetas de los ítems que muestra la grilla")
+        menu_qr.addSeparator()
+        self.accion_generador_qr = menu_qr.addAction("🧾 Generador de QR…", self._abrir_generador_qr)
+        self.boton_menu_registros, menu_registros = _boton_menu("📚 Registros ▾", contenido)
+        self.accion_auditoria = menu_registros.addAction("🕓 Historial de cambios", self._abrir_auditoria)
+        self.accion_controles = menu_registros.addAction("📋 Controles desde el celular", self._abrir_controles)
+        # Excel masivo: SOLO ADMIN (el botón ni se ve para el resto).
+        self.boton_menu_excel, menu_excel = _boton_menu("📊 Excel ▾", contenido)
+        self.boton_menu_excel.setToolTip("Carga masiva del inventario (solo Administrador)")
+        self.accion_plantilla_excel = menu_excel.addAction("⬇️ Descargar plantilla", self._descargar_plantilla_excel)
+        self.accion_importar_excel = menu_excel.addAction("📥 Importar desde Excel…", self._importar_excel)
+        for boton in (self.boton_ficha, self.boton_menu_qr, self.boton_ubicaciones, self.boton_menu_registros,
+                      self.boton_menu_excel):
             boton.setCursor(Qt.CursorShape.PointingHandCursor)
             acciones.addWidget(boton)
         acciones.addStretch(1)
@@ -422,6 +438,12 @@ class PaginaInventario(QWidget):
         acciones.addWidget(self.boton_escanear)
         acciones.addWidget(self.boton_refrescar)
         layout_contenido.addLayout(acciones)
+        self.boton_filtro_lugar = QPushButton("", contenido)
+        self.boton_filtro_lugar.setObjectName("botonHerramienta")
+        self.boton_filtro_lugar.setToolTip("Mostrando solo el lugar escaneado. Clic para ver todo el inventario.")
+        self.boton_filtro_lugar.setVisible(False)
+        self.boton_filtro_lugar.clicked.connect(self.quitar_filtro_lugar)
+        layout_contenido.addWidget(self.boton_filtro_lugar, 0, Qt.AlignmentFlag.AlignLeft)
         layout_contenido.addWidget(self.label_solo_lectura)
 
         self.tabla = QTableWidget(contenido)
@@ -460,8 +482,10 @@ class PaginaInventario(QWidget):
         """Sesión de operador actual (MainWindow._aplicar_permisos)."""
         self._operador_id, self._rol = operador_id, rol
         admin = self.puede_editar
-        for boton in (self.boton_nuevo, self.boton_editar, self.boton_baja):
+        for boton in (self.boton_nuevo, self.boton_editar, self.boton_baja, self.boton_menu_excel):
             boton.setVisible(admin)
+        for accion in (self.accion_plantilla_excel, self.accion_importar_excel):
+            accion.setEnabled(admin)
         self.label_solo_lectura.setVisible(not admin)
         if admin:
             self.chip_rol.setText("🛠️ Edición habilitada · Administrador")
@@ -620,7 +644,11 @@ class PaginaInventario(QWidget):
         categoria = self.combo_categoria.currentData()
         palabras = self.campo_buscar.text().lower().split()
 
+        lugar = self._filtro_lugar
+
         def coincide(i: ItemInventario) -> bool:
+            if lugar is not None and (i.ubicacion_id != lugar[0] or (lugar[1] and i.sububicacion_id != lugar[1])):
+                return False
             if estado not in (None, TODOS) and i.estado != estado:
                 return False
             if ubicacion not in (None, TODOS) and _clave_ubicacion(i) != ubicacion:
@@ -632,6 +660,21 @@ class PaginaInventario(QWidget):
             return all(p in texto for p in palabras)
 
         return [i for i in self._items if coincide(i)]
+
+    # -- Lugar escaneado (cajón / ubicación) ------------------------------------------
+
+    def mostrar_lugar(self, ubicacion_id: str, sububicacion_id: Optional[str], rotulo: str) -> None:
+        """Al escanear el QR de un cajón (A1-S01) o de una ubicación: la grilla
+        muestra solo lo que hay ahí, con un botón para volver a ver todo."""
+        self._filtro_lugar = (ubicacion_id, sububicacion_id, rotulo)
+        self.boton_filtro_lugar.setText(f"📍 {rotulo}   ✕")
+        self.boton_filtro_lugar.setVisible(True)
+        self._pintar_tabla()
+
+    def quitar_filtro_lugar(self) -> None:
+        self._filtro_lugar = None
+        self.boton_filtro_lugar.setVisible(False)
+        self._pintar_tabla()
 
     def _pintar_tabla(self) -> None:
         seleccionado = self.item_seleccionado()
@@ -710,8 +753,8 @@ class PaginaInventario(QWidget):
         item = self.item_seleccionado()
         editable = self.puede_editar and item is not None and item.activo
         self.boton_ficha.setEnabled(item is not None and item.activo)
-        self.boton_qr.setEnabled(item is not None)
-        self.boton_etiquetas.setEnabled(any(i.activo for i in self.items_visibles()))
+        self.accion_qr.setEnabled(item is not None)
+        self.accion_etiquetas.setEnabled(any(i.activo for i in self.items_visibles()))
         self.boton_editar.setEnabled(editable)
         self.boton_baja.setEnabled(editable and not item.es_vehiculo_de_movil)
         self.boton_baja.setToolTip("El vehículo de un móvil se da de baja junto con su ubicación (🗂️ Ubicaciones)."
@@ -820,6 +863,51 @@ class PaginaInventario(QWidget):
     def _exportar_etiquetas(self) -> None:
         exportar_etiquetas(self, activos_para_etiquetas(i for i in self.items_visibles() if i.activo))
 
+    def _abrir_generador_qr(self) -> None:
+        from app.ui.qr_generador import abrir_generador_qr
+
+        abrir_generador_qr(self, self._jerarquia)
+
+    # -- Excel masivo (SOLO ADMIN) ----------------------------------------------------
+
+    def _descargar_plantilla_excel(self) -> None:
+        from app.services.inventario_importador import NOMBRE_PLANTILLA
+        from app.services.inventario_service import InventarioError, guardar_plantilla_importacion
+
+        if not self._exigir_admin():
+            return
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar plantilla de inventario", NOMBRE_PLANTILLA,
+                                              "Planilla de Excel (*.xlsx)")
+        if not ruta:
+            return
+        ubicaciones = [(u.codigo, u.nombre, u.tipo_legible) for u in self._jerarquia.ubicaciones if u.activo]
+        try:
+            guardar_plantilla_importacion(ruta, self._operador_id, self._rol, ubicaciones)
+        except (InventarioError, OSError) as e:
+            QMessageBox.warning(self, "No se pudo guardar la plantilla", str(e))
+            return
+        QMessageBox.information(self, "Plantilla guardada",
+                                f"Se guardó {ruta}.\n\nCompletá la hoja «inventario» (una fila por ítem) y "
+                                "cargala con «📊 Excel ▾ → Importar desde Excel».")
+
+    def _importar_excel(self) -> None:
+        """Mismo flujo que el de 🗂️ Ubicaciones: validación en la PC, resumen y todo o nada."""
+        from app.ui.inventario_jerarquia import DialogoUbicaciones
+
+        if not self._exigir_admin():
+            return
+        ruta, _ = QFileDialog.getOpenFileName(self, "Importar inventario desde Excel", "",
+                                              "Planilla de Excel (*.xlsx *.xlsm)")
+        if not ruta:
+            return
+        # La importación corre dentro del árbol de ubicaciones: al terminar se ve el resultado.
+        dialogo = DialogoUbicaciones(self._jerarquia, self._operador_id, self._rol, True,
+                                     self._cliente_factory, self)
+        QTimer.singleShot(0, lambda: dialogo.importar_archivo(ruta))
+        dialogo.exec()
+        if dialogo.cambio:
+            self.refrescar()
+
     def _al_terminar(self, texto: str, seleccionar: Optional[str]) -> None:
         self._aviso_pendiente = texto[:70]
         self._seleccionar_tras_carga = seleccionar
@@ -829,6 +917,15 @@ class PaginaInventario(QWidget):
     def _al_fallar(self, titulo: str, mensaje: str) -> None:
         self._actualizar_botones()
         QMessageBox.warning(self, titulo, mensaje)
+
+
+def _boton_menu(texto: str, parent: QWidget) -> tuple:
+    """Botón con menú desplegable (subsección de acciones secundarias)."""
+    boton = QPushButton(texto, parent)
+    boton.setObjectName("botonLimpiar")
+    menu = QMenu(boton)
+    boton.setMenu(menu)
+    return boton, menu
 
 
 def _clave_ubicacion(item: ItemInventario) -> Optional[str]:

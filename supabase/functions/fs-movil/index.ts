@@ -31,7 +31,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  ACCIONES, armarLlamada, cabecerasCors, esPinDeFabrica, generarToken, normalizarCodigo, RE_UUID, sha256Hex,
+  ACCIONES, armarLlamada, cabecerasCors, esPinDeFabrica, codigoParaPanel, generarToken, RE_UUID, sha256Hex,
   verificarPin,
 } from "./seguridad.ts";
 
@@ -163,7 +163,7 @@ Deno.serve(async (req: Request) => {
     }
     if (req.method === "GET" && ruta === "yo") return responder(req, { ok: true, ...sesion });
     if (req.method === "GET" && ruta === "qr") {
-      const codigo = normalizarCodigo(url.searchParams.get("c"));
+      const codigo = codigoParaPanel(url.searchParams.get("c"));
       if (!codigo) return responder(req, { ok: false, motivo: "CODIGO_INVALIDO" }, 400);
       return responder(req, await rpc("fs_panel_qr", { p_codigo: codigo }));
     }

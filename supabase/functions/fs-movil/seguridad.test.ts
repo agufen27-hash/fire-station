@@ -3,7 +3,7 @@
 // (Node ≥ 22.18 / 23.6 ejecuta TypeScript directamente; en Deno: deno run seguridad.test.ts)
 import assert from "node:assert/strict";
 import {
-  armarLlamada, cabecerasCors, esHashPin, esPinDeFabrica, generarToken, normalizarCodigo, sha256Hex, verificarPin,
+  armarLlamada, cabecerasCors, codigoParaPanel, esHashPin, esPinDeFabrica, generarToken, normalizarCodigo, sha256Hex, verificarPin,
 } from "./seguridad.ts";
 
 let fallas = 0;
@@ -79,6 +79,16 @@ await caso("arma las llamadas a las RPC y rechaza datos mal formados", () => {
   const c = armarLlamada("CHECKLIST", { item_id: id, frecuencia: "SEMANAL",
                                        respuestas: [{ tarea_id: id, estado: "OK" }] }, extra);
   assert.ok(!("error" in c) && c.rpc === "rpc_mantenimiento_registrar");
+});
+
+await caso("codigoParaPanel: etiquetas, cajones, URL y N° de serie", () => {
+  assert.equal(codigoParaPanel("a1-s01"), "A1-S01");                                   // cajón
+  assert.equal(codigoParaPanel("https://x.io/movil/?c=A1-S03"), "A1-S03");
+  assert.equal(codigoParaPanel(" era-001 "), "ERA-001");
+  assert.equal(codigoParaPanel("MSA 778/12"), "MSA77812");                            // serie tipeada
+  assert.equal(codigoParaPanel("msa-778-12"), "MSA-778-12");                          // la base la compara sin guiones
+  assert.equal(codigoParaPanel(""), null);
+  assert.equal(codigoParaPanel("¡¡"), null);
 });
 
 if (fallas) {

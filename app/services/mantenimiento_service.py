@@ -323,6 +323,25 @@ def plantilla_desde_fila(fila: Mapping[str, Any]) -> TareaPlantilla:
     )
 
 
+RESUELTO_ITEM, RESUELTO_SUBUBICACION, RESUELTO_UBICACION, RESUELTO_ERA_SERIE = "ITEM", "SUBUBICACION", "UBICACION", "ERA"
+
+
+@dataclass(frozen=True)
+class ResolucionQr:
+    """A qué apunta un código leído. ITEM / ERA -> `item_codigo` (su ficha);
+    SUBUBICACION / UBICACION -> un lugar del inventario (se muestra filtrado)."""
+    tipo: str
+    codigo: str
+    item_codigo: Optional[str] = None
+    ubicacion_id: Optional[str] = None
+    sububicacion_id: Optional[str] = None
+    titulo: str = ""
+
+    @property
+    def es_lugar(self) -> bool:
+        return self.tipo in (RESUELTO_SUBUBICACION, RESUELTO_UBICACION)
+
+
 @dataclass(frozen=True)
 class FichaActivo:
     """Lo que se abre al escanear un QR: el activo, su evaluación y sus tareas."""
@@ -568,6 +587,46 @@ class MantenimientoCliente(ClienteSupabaseRest):
         if item_id:
             params["item_id"] = f"eq.{item_id}"
         return [registro_desde_fila(f) for f in self._pedir("GET", "vw_mantenimiento_historial", params=params) or []]
+
+    def resolver_codigo(self, codigo: str) -> ResolucionQr:
+        """Mismo orden que fs_panel_qr: ítem / vehículo / cilindro por su código >
+        cajón (A1-S01) > ubicación sin vehículo (DEP) > N° de serie de un cilindro ERA.
+        Solo lecturas GET: funciona también con la caché offline."""
+        from app.services.qr_service import clave_serie
+
+        filas = self._pedir("GET", "vw_inventario_cuartel", params={
+            "select": "codigo_qr,nombre", "codigo_qr": f"eq.{codigo}", "limit": "1"}) or []
+        if filas:
+            return ResolucionQr(RESUELTO_ITEM, codigo, item_codigo=codigo, titulo=filas[0].get("nombre") or "")
+
+        def leer(tabla: str, params: Dict[str, str]) -> List[Dict[str, Any]]:
+            try:
+                return self._pedir("GET", tabla, params=params) or []
+            except Exception:  # noqa: BLE001 - base sin la columna / vista nueva: se sigue buscando
+                return []
+
+        subs = leer("inventario_sububicaciones", {"select": "id,ubicacion_id,nombre,codigo,activo",
+                                                  "codigo": f"eq.{codigo}", "limit": "1"})
+        if subs:
+            sub = subs[0]
+            if not sub.get("activo", True):
+                raise MantenimientoError(f"El cajón {codigo} («{sub.get('nombre')}») está dado de baja.")
+            return ResolucionQr(RESUELTO_SUBUBICACION, codigo, ubicacion_id=str(sub["ubicacion_id"]),
+                                sububicacion_id=str(sub["id"]), titulo=sub.get("nombre") or "")
+        ubics = leer("vw_inventario_ubicaciones", {"select": "id,codigo,nombre", "codigo": f"eq.{codigo}",
+                                                   "activo": "is.true", "limit": "1"})
+        if ubics:
+            return ResolucionQr(RESUELTO_UBICACION, codigo, ubicacion_id=str(ubics[0]["id"]),
+                                titulo=ubics[0].get("nombre") or "")
+        clave = clave_serie(codigo)
+        if clave:
+            cilindros = leer("vw_era_cilindros", {"select": "codigo_qr,numero_serie,nombre,activo",
+                                                  "order": "activo.desc"})
+            for c in cilindros:
+                if clave_serie(c.get("numero_serie")) == clave and c.get("codigo_qr"):
+                    return ResolucionQr(RESUELTO_ERA_SERIE, codigo, item_codigo=c["codigo_qr"],
+                                        titulo=c.get("nombre") or "")
+        raise MantenimientoError(f"No hay ningún activo, cajón ni cilindro con el código {codigo}.")
 
     def ficha_por_codigo(self, codigo: str) -> FichaActivo:
         """Busca el activo por su código QR (exacto, ya normalizado)."""

@@ -57,6 +57,23 @@ export function esPinDeFabrica(pin: string): boolean {
   return igualesTiempoConstante(pin ?? "", PIN_DE_FABRICA);
 }
 
+/**
+ * Lo que se busca en fs_panel_qr: un código de etiqueta (A1, A1-07, A1-S01 = cajón,
+ * ERA-001) o la URL que lo trae (?c=…), y si no, un N° de serie tipeado o leído
+ * del cilindro ("MSA 778/12" -> "MSA77812": la base compara sin espacios, guiones
+ * ni barras, ver fs_clave_serie).
+ */
+export function codigoParaPanel(texto: string | null | undefined): string | null {
+  const limpio = (texto ?? "").trim().toUpperCase();
+  if (!limpio) return null;
+  if (/[?&#]C=/.test(limpio) || /^HTTPS?:/.test(limpio) || RE_CODIGO.test(limpio)) return normalizarCodigo(limpio);
+  if (limpio.length <= 40 && /^[A-Z0-9][A-Z0-9 ./_-]*$/.test(limpio)) {
+    const serie = limpio.replace(/[^A-Z0-9]/g, "");
+    if (RE_CODIGO.test(serie)) return serie;
+  }
+  return normalizarCodigo(limpio);
+}
+
 /** Token de sesión: 32 bytes aleatorios en base64url. */
 export function generarToken(): string {
   const b = crypto.getRandomValues(new Uint8Array(32));

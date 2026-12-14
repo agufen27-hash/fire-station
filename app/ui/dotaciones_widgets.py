@@ -10,9 +10,10 @@ DOTACIONES MÓVILES -- una tarjeta "Dotación N° n" por unidad al lugar:
 PERSONAL EN BASE -- panel fijo: Operador de Guardia 1 y 2 y el personal en
   Apresto / Reserva. Todos computan como Apresto (tarea '2' en RUBA).
 
-Una persona no puede figurar dos veces en todo el servicio, salvo Jefe de
-Dotación + chofer de la misma unidad (dotaciones reducidas). Quien autorizó
-la salida puede además ir en una dotación.
+Una persona no puede figurar dos veces en todo el servicio, salvo la doble
+función Jefe de Dotación + Chofer dentro del mismo parte (dotaciones
+reducidas: de su misma unidad o de otra). Quien autorizó la salida no cuenta
+como rol de dotación: puede además ser Jefe, Chofer o embarcado.
 
 VALIDACIÓN EN CALIENTE (sin esperar al guardado):
   - Conflicto de personal: al elegir un bombero (chofer, Jefe o embarcado)
@@ -875,10 +876,10 @@ class PanelDotaciones(QWidget):
             if len(lugares) < 2:
                 continue
             for i, (tarjeta, rol, selector) in enumerate(lugares[1:], start=1):
-                # El primero en cargarse queda como válido; Jefe y chofer de la
-                # MISMA dotación pueden ser la misma persona (dotación reducida).
+                # El primero en cargarse queda como válido; Jefe y Chofer del
+                # mismo parte pueden ser la misma persona (dotación reducida).
                 previo = next(((t, r) for t, r, _ in lugares[:i]
-                               if not roles_compatibles(r, rol, t is tarjeta)), None)
+                               if not roles_compatibles(r, rol)), None)
                 if previo is None:
                     continue
                 origen, rol_origen = previo
@@ -1121,16 +1122,17 @@ class PanelPersonalBase(QFrame):
 ROL_CHOFER, ROL_JEFE = "chofer", "Jefe de Dotación"
 
 
-def roles_compatibles(rol_a: str, rol_b: str, misma_dotacion: bool) -> bool:
-    """Única doble función admitida: Jefe de Dotación y chofer de la MISMA
-    dotación (muy común en dotaciones reducidas). Cualquier otra repetición
-    de una persona en el servicio sigue siendo un error."""
-    return misma_dotacion and {rol_a, rol_b} == {ROL_CHOFER, ROL_JEFE}
+def roles_compatibles(rol_a: str, rol_b: str) -> bool:
+    """Única doble función admitida: Jefe de Dotación y Chofer en el mismo
+    parte (de la misma dotación o de otra: muy común en dotaciones reducidas).
+    Cualquier otra repetición de una persona en el servicio sigue siendo un
+    error. "Autorizó la salida" no es un rol de dotación: no entra acá."""
+    return {rol_a, rol_b} == {ROL_CHOFER, ROL_JEFE}
 
 
 def personas_repetidas(unidades: List[Dict[str, Any]], base: Dict[str, Any]) -> List[str]:
     """Nadie puede figurar dos veces en el servicio (entre dotaciones y base),
-    salvo Jefe + chofer de una misma dotación (ver roles_compatibles)."""
+    salvo Jefe de Dotación + Chofer (ver roles_compatibles)."""
     # id_ruba -> [(rótulo, rol, n° de dotación o None)]
     lugares: Dict[int, List[Tuple[str, str, Optional[int]]]] = {}
     for u in unidades:
@@ -1152,7 +1154,7 @@ def personas_repetidas(unidades: List[Dict[str, Any]], base: Dict[str, Any]) -> 
     for v in lugares.values():
         if len(v) < 2:
             continue
-        if len(v) == 2 and roles_compatibles(v[0][1], v[1][1], v[0][2] is not None and v[0][2] == v[1][2]):
+        if len(v) == 2 and roles_compatibles(v[0][1], v[1][1]):
             continue
         errores.append(f"Una misma persona figura dos veces ({' y '.join(r for r, _, _ in v)}).")
     return errores
